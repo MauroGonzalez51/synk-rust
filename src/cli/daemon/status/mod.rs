@@ -1,6 +1,11 @@
 mod render;
 
-use std::process::Command;
+use std::{
+    io::{self, IsTerminal, Write},
+    process::Command,
+    thread,
+    time::Duration,
+};
 
 use anyhow::Result;
 
@@ -8,7 +13,31 @@ use super::SERVICE;
 use crate::{config, running, status};
 use render::{Activity, Service};
 
-pub(super) fn run() -> Result<()> {
+const CLEAR_SCREEN: &str = "\x1b[2J\x1b[H";
+
+pub(super) fn run(watch: bool, interval: u64) -> Result<()> {
+    let mut out = io::stdout().lock();
+    if !watch {
+        write!(out, "{}", snapshot()?)?;
+        return Ok(());
+    }
+    // Clear the screen only for a person at a terminal, not when piped.
+    let clear = out.is_terminal();
+    loop {
+        write!(out, "{}", frame(&snapshot()?, interval, clear))?;
+        out.flush()?;
+        thread::sleep(Duration::from_secs(interval));
+    }
+}
+
+fn frame(snapshot: &str, interval: u64, clear: bool) -> String {
+    if clear {
+        return format!("{CLEAR_SCREEN}{snapshot}\nevery {interval} s, Ctrl-C to quit\n");
+    }
+    format!("{snapshot}\n")
+}
+
+fn snapshot() -> Result<String> {
     let config = config::file()?.load()?;
     let status = status::file()?.load()?;
     let service = Service {
@@ -17,11 +46,12 @@ pub(super) fn run() -> Result<()> {
     };
     let activity = activity(running::file()?.load()?.current);
     let rows = render::rows(&config, &status);
-    print!(
-        "{}",
-        render::render(&service, &activity, &rows, status::now_secs())
-    );
-    Ok(())
+    Ok(render::render(
+        &service,
+        &activity,
+        &rows,
+        status::now_secs(),
+    ))
 }
 
 // A record with its rsync still alive is a sync in progress. Otherwise it was cut short.
@@ -58,6 +88,21 @@ fn parse(stdout: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_frames_clear_the_screen_and_say_how_to_quit() {
+        let out = frame("service: active (enabled)\n", 3, true);
+        assert!(out.starts_with(CLEAR_SCREEN));
+        assert!(out.contains("service: active (enabled)"));
+        assert!(out.contains("every 3 s, Ctrl-C to quit"));
+    }
+
+    #[test]
+    fn piped_frames_have_no_escape_codes_and_are_separated() {
+        let out = frame("service: active (enabled)\n", 3, false);
+        assert!(!out.contains('\x1b'));
+        assert!(out.ends_with("\n\n"));
+    }
 
     #[test]
     fn probe_asks_systemctl_user_about_the_service() {
