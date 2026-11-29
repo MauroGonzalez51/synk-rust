@@ -1,4 +1,5 @@
 mod add;
+mod list;
 mod remove;
 
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ enum Action {
     },
     /// Remove a pair.
     Remove { from: PathBuf, to: PathBuf },
+    /// List the configured pairs.
+    List,
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -48,6 +51,7 @@ pub fn run(args: Args) -> Result<()> {
             },
         ),
         Action::Remove { from, to } => remove::remove(&file, &from, &to),
+        Action::List => list::list(&file),
     }
 }
 
@@ -97,6 +101,14 @@ mod tests {
         };
         assert_eq!(direction, Direction::Both);
         assert_eq!(delay, 120_000);
+        Ok(())
+    }
+
+    #[test]
+    fn list_takes_no_arguments() -> Result<()> {
+        let wrapper = Wrapper::try_parse_from(["t", "list"])?;
+        assert!(matches!(wrapper.args.action, Action::List));
+        assert!(Wrapper::try_parse_from(["t", "list", "/a"]).is_err());
         Ok(())
     }
 
