@@ -19,6 +19,8 @@ use watch::{Wake, Watcher};
 
 struct Daemon {
     config_file: JsonFile<Config>,
+    // The config last applied, to ignore reloads that change nothing.
+    config: Config,
     state_file: JsonFile<State>,
     state: State,
     status_file: JsonFile<Status>,
@@ -54,6 +56,7 @@ impl Daemon {
         let config = config_file.load()?;
         let mut daemon = Self {
             config_file,
+            config: Config::default(),
             state_file,
             state,
             status_file,
@@ -61,7 +64,7 @@ impl Daemon {
             schedule: Schedule::default(),
             watcher,
         };
-        daemon.apply(&config);
+        daemon.apply(config);
         eprintln!("synk: watching {} pair(s)", daemon.schedule.len());
         Ok(daemon)
     }
@@ -89,26 +92,34 @@ impl Daemon {
         }
     }
 
-    fn apply(&mut self, config: &Config) {
-        let pairs = resolved(config);
+    fn apply(&mut self, config: Config) {
+        let pairs = resolved(&config);
         let keys: Vec<String> = pairs.iter().map(ResolvedPair::key).collect();
         self.schedule.replace(pairs, Instant::now());
         self.status.retain(&keys);
         self.persist();
         self.watcher.sync(&self.schedule.roots());
+        self.config = config;
     }
 
-    fn reload(&mut self) {
-        match self.config_file.load() {
-            Ok(config) => {
-                self.apply(&config);
-                eprintln!(
-                    "synk: config reloaded, watching {} pair(s)",
-                    self.schedule.len()
-                );
+    // True when the config changed and was applied. One save can fire several events.
+    fn reload(&mut self) -> bool {
+        let config = match self.config_file.load() {
+            Ok(config) => config,
+            Err(e) => {
+                eprintln!("synk: config reload failed, keeping old: {e:#}");
+                return false;
             }
-            Err(e) => eprintln!("synk: config reload failed, keeping old: {e:#}"),
+        };
+        if config == self.config {
+            return false;
         }
+        self.apply(config);
+        eprintln!(
+            "synk: config reloaded, watching {} pair(s)",
+            self.schedule.len()
+        );
+        true
     }
 
     fn run_due(&mut self) {

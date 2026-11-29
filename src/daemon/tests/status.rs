@@ -47,7 +47,7 @@ fn status_forgets_pairs_removed_from_the_config() -> Result<()> {
         .status
         .record("gone -> pair".into(), Health::Synced, 1);
 
-    daemon.apply(&Config::default());
+    daemon.apply(Config::default());
 
     assert!(daemon.status.get("gone -> pair").is_none());
     let saved = JsonFile::<Status>::new(dir.join("state/status.json")).load()?;

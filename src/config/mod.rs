@@ -9,7 +9,7 @@ use crate::store::JsonFile;
 
 pub use pair::{Direction, MIN_DELAY_MS, Pair, ResolvedPair};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub paths: Vec<Pair>,

@@ -65,3 +65,31 @@ fn invalid_pairs_in_config_are_skipped() -> Result<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn reload_ignores_a_config_that_did_not_change() -> Result<()> {
+    let dir = temp_dir("daemon-reload-same")?;
+    let file = JsonFile::<Config>::new(dir.join("cfg/config.json"));
+    let mut config = Config::default();
+    config.add(pair(dir.join("f"), dir.join("t"), MIN_DELAY_MS))?;
+    file.save(&config)?;
+    let mut daemon = daemon_in(&dir)?;
+    assert!(!daemon.reload(), "same file as at startup");
+
+    file.save(&Config::default())?;
+    assert!(daemon.reload(), "pair removed");
+    assert_eq!(daemon.schedule.len(), 0);
+    assert!(!daemon.reload(), "second event for the same save");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn reload_with_a_broken_config_reports_no_change() -> Result<()> {
+    let dir = temp_dir("daemon-reload-broken-flag")?;
+    let mut daemon = daemon_in(&dir)?;
+    fs::write(dir.join("cfg/config.json"), "{not json")?;
+    assert!(!daemon.reload());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
