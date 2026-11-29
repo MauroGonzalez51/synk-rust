@@ -19,6 +19,7 @@ fn save_run(dir: &Path, pair: &str, transfer: Transfer, pid: u32) -> Result<()> 
         transfer,
         pid,
         since: 1,
+        progress: None,
     };
     files_in(dir).running.save(&Running { current: Some(run) })
 }

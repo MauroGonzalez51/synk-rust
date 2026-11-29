@@ -3,7 +3,11 @@ use std::fs;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::{mirror::Transfer, state, store::JsonFile};
+use crate::{
+    mirror::{Progress, Transfer},
+    state,
+    store::JsonFile,
+};
 
 /// An rsync the daemon started, so a restart can tell what it cut short.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +19,9 @@ pub struct Run {
     pub pid: u32,
     /// Unix seconds.
     pub since: u64,
+    /// Latest rsync progress. Absent until rsync reports one.
+    #[serde(default)]
+    pub progress: Option<Progress>,
 }
 
 /// `current` is set while rsync runs and cleared when it finishes. Found set at startup,
@@ -69,6 +76,7 @@ mod tests {
                 transfer: Transfer::Pull,
                 pid: 42,
                 since: 7,
+                progress: None,
             }),
         };
         let json = serde_json::to_string(&running)?;
@@ -81,5 +89,33 @@ mod tests {
     #[test]
     fn idle_is_the_default() {
         assert!(Running::default().current.is_none());
+    }
+
+    #[test]
+    fn a_record_from_before_progress_existed_still_loads() -> Result<()> {
+        let old = r#"{"current":{"pair":"/a -> /b","transfer":"push","pid":42,"since":7}}"#;
+        let running: Running = serde_json::from_str(old)?;
+        assert_eq!(running.current.expect("current").progress, None);
+        Ok(())
+    }
+
+    #[test]
+    fn progress_survives_the_json_round_trip() -> Result<()> {
+        let progress = Progress {
+            percent: 61,
+            bytes: 1000,
+            bytes_per_sec: 2048,
+            eta_secs: Some(90),
+        };
+        let run = Run {
+            pair: "/a -> /b".into(),
+            transfer: Transfer::Push,
+            pid: 1,
+            since: 2,
+            progress: Some(progress),
+        };
+        let back: Run = serde_json::from_str(&serde_json::to_string(&run)?)?;
+        assert_eq!(back.progress, Some(progress));
+        Ok(())
     }
 }

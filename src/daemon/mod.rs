@@ -1,10 +1,16 @@
 mod lock;
+mod recorder;
 mod schedule;
 #[cfg(test)]
 mod tests;
 mod watch;
 
-use std::{fs, fs::File, path::PathBuf, time::Instant};
+use std::{
+    fs,
+    fs::File,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 
@@ -16,8 +22,12 @@ use crate::{
     status::{self, Health, Status},
     store::JsonFile,
 };
+use recorder::Recorder;
 use schedule::Schedule;
 use watch::{Wake, Watcher};
+
+/// How often the progress of a running rsync is written to disk.
+const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 
 /// Every file the daemon reads or writes.
 struct Files {
@@ -213,25 +223,9 @@ impl Daemon {
 
     // rsync is recorded while it runs. A daemon killed meanwhile never gets to clear it.
     fn attempt(&mut self, pair: &ResolvedPair, resume: Option<Transfer>) -> Health {
-        let key = pair.key();
-        let running_file = &self.running_file;
-        let mut started = false;
-        let mut on_start = |transfer, pid| {
-            started = true;
-            let run = Run {
-                pair: key.clone(),
-                transfer,
-                pid,
-                since: status::now_secs(),
-            };
-            if let Err(e) = running_file.save(&Running { current: Some(run) }) {
-                eprintln!("synk: running save failed: {e:#}");
-            }
-        };
-        let result = mirror::run(pair, &mut self.state, resume, &mut on_start);
-        if started && let Err(e) = self.running_file.save(&Running::default()) {
-            eprintln!("synk: running save failed: {e:#}");
-        }
+        let mut recorder = Recorder::new(&self.running_file, pair.key(), PROGRESS_EVERY);
+        let result = mirror::run(pair, &mut self.state, resume, &mut recorder);
+        recorder.finish();
         match result {
             Ok(Outcome::Settled) => Health::Synced,
             Ok(Outcome::Raced) => Health::Retrying {

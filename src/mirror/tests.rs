@@ -9,7 +9,7 @@ use super::*;
 use crate::{config::MIN_DELAY_MS, testutil::temp_dir};
 
 fn go(pair: &ResolvedPair, state: &mut State) -> Result<Outcome> {
-    run(pair, state, None, &mut |_, _| {})
+    run(pair, state, None, &mut ())
 }
 
 fn write(root: &Path, rel: &str, content: &str) -> Result<()> {
@@ -146,21 +146,46 @@ fn missing_side_is_an_error() -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct Recorder {
+    starts: Vec<(Transfer, u32)>,
+    progress: Vec<Progress>,
+}
+
+impl Observer for Recorder {
+    fn started(&mut self, transfer: Transfer, pid: u32) {
+        self.starts.push((transfer, pid));
+    }
+
+    fn progress(&mut self, progress: Progress) {
+        self.progress.push(progress);
+    }
+}
+
 #[test]
-fn on_start_reports_direction_and_pid_only_when_rsync_runs() -> Result<()> {
-    let (root, from, to) = sides("mirror-on-start")?;
-    write(&from, "a.txt", "a")?;
+fn observer_hears_direction_pid_and_progress_only_when_rsync_runs() -> Result<()> {
+    let (root, from, to) = sides("mirror-observer")?;
+    write(&from, "a.txt", &"x".repeat(100_000))?;
     let pair = pair(&from, &to, Direction::Single);
     let mut state = State::new();
-    let mut starts = Vec::new();
+    let mut recorder = Recorder::default();
 
-    run(&pair, &mut state, None, &mut |t, pid| starts.push((t, pid)))?;
-    assert_eq!(starts.len(), 1);
-    assert_eq!(starts[0].0, Transfer::Push);
-    assert!(starts[0].1 > 0);
+    run(&pair, &mut state, None, &mut recorder)?;
+    assert_eq!(recorder.starts.len(), 1);
+    assert_eq!(recorder.starts[0].0, Transfer::Push);
+    assert!(recorder.starts[0].1 > 0);
+    let last = recorder
+        .progress
+        .last()
+        .expect("rsync reports at least the end");
+    assert_eq!((last.percent, last.bytes), (100, 100_000));
 
-    run(&pair, &mut state, None, &mut |t, pid| starts.push((t, pid)))?;
-    assert_eq!(starts.len(), 1, "in sync: rsync must not start again");
+    run(&pair, &mut state, None, &mut recorder)?;
+    assert_eq!(
+        recorder.starts.len(),
+        1,
+        "in sync: rsync must not start again"
+    );
     fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -178,7 +203,7 @@ fn resume_finishes_an_interrupted_push_instead_of_aborting() -> Result<()> {
     write(&to, "half-copied.txt", "h")?;
     assert!(go(&pair, &mut state).is_err());
 
-    let outcome = run(&pair, &mut state, Some(Transfer::Push), &mut |_, _| {})?;
+    let outcome = run(&pair, &mut state, Some(Transfer::Push), &mut ())?;
 
     assert_eq!(outcome, Outcome::Settled);
     assert_eq!(fs::read_to_string(to.join("new.txt"))?, "n");
@@ -193,12 +218,7 @@ fn resume_refuses_an_empty_source() -> Result<()> {
     write(&to, "precious.txt", "keep")?;
     let pair = pair(&from, &to, Direction::Both);
 
-    let result = run(
-        &pair,
-        &mut State::new(),
-        Some(Transfer::Push),
-        &mut |_, _| {},
-    );
+    let result = run(&pair, &mut State::new(), Some(Transfer::Push), &mut ());
 
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(to.join("precious.txt"))?, "keep");

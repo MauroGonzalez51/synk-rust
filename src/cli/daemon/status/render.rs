@@ -1,6 +1,6 @@
 use crate::{
     config::{Config, Direction},
-    mirror::Transfer,
+    mirror::{Progress, Transfer},
     running::Run,
     status::{Health, Status},
 };
@@ -93,9 +93,10 @@ fn activity_line(activity: &Activity, now: u64) -> String {
     match activity {
         Activity::Idle => String::new(),
         Activity::Syncing(run) => format!(
-            "syncing now: {} ({}, rsync pid {}, started {})\n",
+            "syncing now: {} ({}{}, rsync pid {}, started {})\n",
             run.pair,
             transfer_name(run.transfer),
+            run.progress.map(progress_text).unwrap_or_default(),
             run.pid,
             ago(now.saturating_sub(run.since))
         ),
@@ -104,6 +105,37 @@ fn activity_line(activity: &Activity, now: u64) -> String {
             run.pair,
             transfer_name(run.transfer)
         ),
+    }
+}
+
+// ", 61%, 55.2 MB/s, ETA 6 min". Empty when this rsync reports no progress.
+fn progress_text(progress: Progress) -> String {
+    let eta = progress
+        .eta_secs
+        .map_or("ETA calculating".to_string(), |secs| {
+            format!("ETA {}", duration(secs))
+        });
+    format!(
+        ", {}%, {}, {eta}",
+        progress.percent,
+        speed(progress.bytes_per_sec)
+    )
+}
+
+fn speed(bytes_per_sec: u64) -> String {
+    let kib = bytes_per_sec as f64 / 1024.0;
+    match bytes_per_sec {
+        0..=1023 => format!("{bytes_per_sec} B/s"),
+        1024..=1_048_575 => format!("{kib:.0} KB/s"),
+        _ => format!("{:.1} MB/s", kib / 1024.0),
+    }
+}
+
+fn duration(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs} s"),
+        60..=3599 => format!("{} min", secs / 60),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
     }
 }
 
@@ -152,6 +184,7 @@ mod tests {
             transfer,
             pid: 450426,
             since: 940,
+            progress: None,
         }
     }
 
@@ -290,5 +323,60 @@ mod tests {
     fn idle_adds_no_activity_line() {
         let out = render(&service("active"), &Activity::Idle, &[], 0);
         assert!(!out.contains("syncing") && !out.contains("interrupted"));
+    }
+
+    fn syncing_with(progress: Option<Progress>) -> String {
+        let run = Run {
+            progress,
+            ..run_of("/a -> /b", Transfer::Push)
+        };
+        render(&service("active"), &Activity::Syncing(run), &[], 1000)
+    }
+
+    fn progress(percent: u8, bytes_per_sec: u64, eta_secs: Option<u64>) -> Progress {
+        Progress {
+            percent,
+            bytes: 0,
+            bytes_per_sec,
+            eta_secs,
+        }
+    }
+
+    #[test]
+    fn syncing_shows_percent_speed_and_eta() {
+        let out = syncing_with(Some(progress(61, 55 * 1024 * 1024, Some(372))));
+        assert!(out.contains("(push, 61%, 55.0 MB/s, ETA 6 min, rsync pid 450426"));
+    }
+
+    #[test]
+    fn syncing_says_when_it_cannot_estimate_yet() {
+        let out = syncing_with(Some(progress(0, 0, None)));
+        assert!(out.contains("(push, 0%, 0 B/s, ETA calculating, rsync pid"));
+    }
+
+    #[test]
+    fn syncing_without_progress_looks_as_before() {
+        let out = syncing_with(None);
+        assert!(out.contains("(push, rsync pid 450426, started 1 min ago)"));
+    }
+
+    #[test]
+    fn speeds_pick_a_readable_unit() {
+        assert_eq!(speed(0), "0 B/s");
+        assert_eq!(speed(1023), "1023 B/s");
+        assert_eq!(speed(1024), "1 KB/s");
+        assert_eq!(speed(512 * 1024), "512 KB/s");
+        assert_eq!(speed(1024 * 1024), "1.0 MB/s");
+        assert_eq!(speed(2_621_440), "2.5 MB/s");
+    }
+
+    #[test]
+    fn durations_pick_a_readable_unit() {
+        assert_eq!(duration(0), "0 s");
+        assert_eq!(duration(59), "59 s");
+        assert_eq!(duration(60), "1 min");
+        assert_eq!(duration(3599), "59 min");
+        assert_eq!(duration(3600), "1 h 0 min");
+        assert_eq!(duration(5400), "1 h 30 min");
     }
 }

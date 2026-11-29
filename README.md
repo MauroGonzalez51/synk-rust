@@ -27,13 +27,14 @@ Keep directory replicas in sync, but only once the source has gone quiet.
 - **Divergence aborts.** In `both` mode, changes on both sides since the last sync are reported, never overwritten.
 - **One daemon at a time.** The daemon holds a lock on `daemon.lock`. A second `synk daemon` exits with `daemon already running (pid N)`. The kernel drops the lock when the process dies, so it never goes stale.
 - **Interrupted syncs resume.** While rsync runs, its pid and direction are recorded in `running.json`. If the daemon stops mid-sync (restart, reboot, kill), the next start finishes that same direction. If that rsync is somehow still alive, the pair waits instead of starting a second one.
+- **Progress needs rsync 3.1+.** `synk` reads rsync's own `--info=progress2` output to show a percentage and an ETA. With an older rsync, or if the output is not understood, syncing works the same and the status simply shows no progress.
 - **Errors retry.** A failed, raced or aborted sync is retried after another quiet period. Nothing is retried in a tight loop.
 - **The daemon never creates a destination.** Only `synk path add` does, and it warns when it does, because a missing destination usually means an unmounted disk.
 
 ## Requirements
 
 - Linux with systemd (the daemon runs as a user service)
-- [`rsync`](https://rsync.samba.org/) on `PATH`
+- [`rsync`](https://rsync.samba.org/) on `PATH` (3.1 or newer to see progress and ETA; any version syncs)
 - Rust 1.89 or newer to build (edition 2024)
 
 ## Install
@@ -119,7 +120,7 @@ Example status output:
 
 ```
 service: active (enabled)
-syncing now: /home/me/backups/borg -> /mnt/disk2/borg (push, rsync pid 4242, started 40 s ago)
+syncing now: /home/me/backups/borg -> /mnt/disk2/borg (push, 61%, 55.0 MB/s, ETA 6 min, rsync pid 4242, started 40 s ago)
 /home/me/backups/borg -> /mnt/disk2/borg  single  pending
 /home/me/docs         -> /mnt/disk2/docs  both    RETRYING, 2 min ago: both sides changed since last sync, aborting
 ```
@@ -139,7 +140,7 @@ Paths follow the XDG base directories.
 | `~/.config/synk.d/config.json` | The configured pairs. Edit with `synk path ...` or by hand. |
 | `~/.local/state/synk/state.json` | Hash of each `both` pair at its last sync, used to tell which side changed. |
 | `~/.local/state/synk/status.json` | Last outcome of each pair, read by `synk daemon status`. |
-| `~/.local/state/synk/running.json` | The rsync in progress (pair, direction, pid). Used to resume after a stop. |
+| `~/.local/state/synk/running.json` | The rsync in progress (pair, direction, pid, latest progress). Used to resume after a stop. |
 | `~/.local/state/synk/daemon.lock` | Held by the running daemon. Holds its pid. |
 | `~/.config/systemd/user/synk.service` | The user unit from `synk daemon unit`. |
 

@@ -118,6 +118,7 @@ mod tests {
             transfer: crate::mirror::Transfer::Push,
             pid,
             since: 1,
+            progress: None,
         }
     }
 
