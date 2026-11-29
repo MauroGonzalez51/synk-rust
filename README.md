@@ -120,12 +120,23 @@ Example status output:
 
 ```
 service: active (enabled)
-syncing now: /home/me/backups/borg -> /mnt/disk2/borg (push, 61%, 55.0 MB/s, ETA 6 min, rsync pid 4242, started 40 s ago)
-/home/me/backups/borg -> /mnt/disk2/borg  single  pending
-/home/me/docs         -> /mnt/disk2/docs  both    RETRYING, 2 min ago: both sides changed since last sync, aborting
+syncing now: /home/me/backups/borg -> /mnt/disk2/borg (push, 61%, 55.0 MB/s, ETA 6 min 12 s, rsync pid 4242, started 40 s ago)
+/home/me/backups/borg -> /mnt/disk2/borg   single  pending
+/home/me/photos       -> /mnt/disk2/photos single  synced, 4 min ago (copy took 22 min)
+/home/me/docs         -> /mnt/disk2/docs   both    RETRYING, 2 min ago: both sides changed since last sync, aborting (last copy 3 h ago)
 ```
 
-A pair shows `pending` until its first attempt, `synced, <age>` after a successful sync and `RETRYING, <age>: <reason>` while it keeps failing. Logs go to the journal:
+Each pair shows one of:
+
+| State | Meaning |
+| --- | --- |
+| `pending` | The daemon has not tried this pair yet. |
+| `synced, <age> (copy took <time>)` | The last attempt copied data and finished `<age>` ago. |
+| `up to date, checked <age>, last copy <age> (took <time>)` | The last attempt found nothing to copy. The last time data really moved is kept apart from the last check. |
+| `RETRYING, <age>: <reason>` | The last attempt failed and will be retried after another quiet period. |
+| `invalid: <reason>` | The pair in the config is not valid (relative path, delay under 60 s, overlapping paths). |
+
+Restarting the daemon re-checks every pair once, which is why a pair can be `up to date, checked 2 min ago` long after its last copy. Logs go to the journal:
 
 ```sh
 journalctl --user -u synk -f
@@ -139,7 +150,7 @@ Paths follow the XDG base directories.
 | --- | --- |
 | `~/.config/synk.d/config.json` | The configured pairs. Edit with `synk path ...` or by hand. |
 | `~/.local/state/synk/state.json` | Hash of each `both` pair at its last sync, used to tell which side changed. |
-| `~/.local/state/synk/status.json` | Last outcome of each pair, read by `synk daemon status`. |
+| `~/.local/state/synk/status.json` | Last outcome of each pair and when data last moved, read by `synk daemon status`. |
 | `~/.local/state/synk/running.json` | The rsync in progress (pair, direction, pid, latest progress). Used to resume after a stop. |
 | `~/.local/state/synk/daemon.lock` | Held by the running daemon. Holds its pid. |
 | `~/.config/systemd/user/synk.service` | The user unit from `synk daemon unit`. |

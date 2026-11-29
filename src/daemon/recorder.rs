@@ -14,6 +14,7 @@ pub(super) struct Recorder<'a> {
     pair: String,
     every: Duration,
     run: Option<Run>,
+    started_at: Option<Instant>,
     last_write: Instant,
 }
 
@@ -24,16 +25,18 @@ impl<'a> Recorder<'a> {
             pair,
             every,
             run: None,
+            started_at: None,
             last_write: Instant::now(),
         }
     }
 
-    /// The sync is over, however it went: nothing is in flight any more. Does nothing if
-    /// rsync never started, so an interrupted record from before a restart is left alone.
-    pub(super) fn finish(self) {
-        if self.run.is_some() {
-            self.write(&Running::default());
-        }
+    /// The sync is over, however it went: nothing is in flight any more. Returns how long
+    /// rsync ran, or None if it never started, in which case an interrupted record from
+    /// before a restart is left alone.
+    pub(super) fn finish(self) -> Option<Duration> {
+        let started_at = self.started_at?;
+        self.write(&Running::default());
+        Some(started_at.elapsed())
     }
 
     fn write(&self, running: &Running) {
@@ -53,6 +56,7 @@ impl<'a> Recorder<'a> {
 
 impl Observer for Recorder<'_> {
     fn started(&mut self, transfer: Transfer, pid: u32) {
+        self.started_at = Some(Instant::now());
         self.run = Some(Run {
             pair: self.pair.clone(),
             transfer,
@@ -168,7 +172,7 @@ mod tests {
         let mut recorder = Recorder::new(&file, PAIR.into(), Duration::ZERO);
         recorder.started(Transfer::Push, 1);
 
-        recorder.finish();
+        assert!(recorder.finish().is_some());
 
         assert!(current(&file).is_none());
         std::fs::remove_dir_all(dir)?;
@@ -190,7 +194,10 @@ mod tests {
             current: Some(older.clone()),
         })?;
 
-        Recorder::new(&file, PAIR.into(), Duration::ZERO).finish();
+        assert_eq!(
+            Recorder::new(&file, PAIR.into(), Duration::ZERO).finish(),
+            None
+        );
 
         assert_eq!(current(&file), Some(older));
         std::fs::remove_dir_all(dir)?;

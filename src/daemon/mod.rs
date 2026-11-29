@@ -19,7 +19,7 @@ use crate::{
     mirror::{self, Outcome, Transfer},
     running::{self, Run, Running},
     state::{self, State},
-    status::{self, Health, Status},
+    status::{self, Health, LastCopy, Status},
     store::JsonFile,
 };
 use recorder::Recorder;
@@ -194,10 +194,13 @@ impl Daemon {
     // True when the pair is settled. False means try again after another delay.
     fn sync_once(&mut self, pair: &ResolvedPair) -> bool {
         let key = pair.key();
-        let health = match self.gate(pair) {
-            Gate::StillRunning(pid) => Health::Retrying {
-                message: format!("rsync from before the restart (pid {pid}) is still running"),
-            },
+        let (health, rsync_took) = match self.gate(pair) {
+            Gate::StillRunning(pid) => (
+                Health::Retrying {
+                    message: format!("rsync from before the restart (pid {pid}) is still running"),
+                },
+                None,
+            ),
             Gate::Go(resume) => self.attempt(pair, resume),
         };
         match &health {
@@ -205,7 +208,13 @@ impl Daemon {
             Health::Retrying { message } => eprintln!("synk: {key}: {message}, retrying"),
         }
         let settled = health == Health::Synced;
-        self.status.record(key, health, status::now_secs());
+        let now = status::now_secs();
+        // Only a copy that went through counts as the pair's last copy.
+        let copy = rsync_took.filter(|_| settled).map(|took| LastCopy {
+            finished_at: now,
+            took_secs: took.as_secs(),
+        });
+        self.status.record(key, health, now, copy);
         settled
     }
 
@@ -222,11 +231,16 @@ impl Daemon {
     }
 
     // rsync is recorded while it runs. A daemon killed meanwhile never gets to clear it.
-    fn attempt(&mut self, pair: &ResolvedPair, resume: Option<Transfer>) -> Health {
+    // Also returns how long rsync ran, if it ran at all.
+    fn attempt(
+        &mut self,
+        pair: &ResolvedPair,
+        resume: Option<Transfer>,
+    ) -> (Health, Option<Duration>) {
         let mut recorder = Recorder::new(&self.running_file, pair.key(), PROGRESS_EVERY);
         let result = mirror::run(pair, &mut self.state, resume, &mut recorder);
-        recorder.finish();
-        match result {
+        let rsync_took = recorder.finish();
+        let health = match result {
             Ok(Outcome::Settled) => Health::Synced,
             Ok(Outcome::Raced) => Health::Retrying {
                 message: "changed during sync".to_string(),
@@ -234,7 +248,8 @@ impl Daemon {
             Err(e) => Health::Retrying {
                 message: format!("{e:#}"),
             },
-        }
+        };
+        (health, rsync_took)
     }
 
     fn persist(&self) {

@@ -2,7 +2,7 @@ use crate::{
     config::{Config, Direction},
     mirror::{Progress, Transfer},
     running::Run,
-    status::{Health, Status},
+    status::{Health, LastCopy, Status},
 };
 
 pub(super) struct Service {
@@ -21,8 +21,17 @@ pub(super) enum Activity {
 pub(super) enum RowState {
     Invalid(String),
     Pending,
-    Synced { at: u64 },
-    Retrying { at: u64, message: String },
+    Synced {
+        at: u64,
+        /// This very attempt copied data. Otherwise it only checked.
+        copied: bool,
+        last_copy: Option<LastCopy>,
+    },
+    Retrying {
+        at: u64,
+        message: String,
+        last_copy: Option<LastCopy>,
+    },
 }
 
 pub(super) struct Row {
@@ -52,14 +61,19 @@ pub(super) fn rows(config: &Config, status: &Status) -> Vec<Row> {
 }
 
 fn state_of(status: &Status, key: &str) -> RowState {
-    match status.get(key) {
-        None => RowState::Pending,
-        Some(entry) => match &entry.health {
-            Health::Synced => RowState::Synced { at: entry.at },
-            Health::Retrying { message } => RowState::Retrying {
-                at: entry.at,
-                message: message.clone(),
-            },
+    let Some(entry) = status.get(key) else {
+        return RowState::Pending;
+    };
+    match &entry.health {
+        Health::Synced => RowState::Synced {
+            at: entry.at,
+            copied: entry.copied,
+            last_copy: entry.last_copy,
+        },
+        Health::Retrying { message } => RowState::Retrying {
+            at: entry.at,
+            message: message.clone(),
+            last_copy: entry.last_copy,
         },
     }
 }
@@ -134,6 +148,7 @@ fn speed(bytes_per_sec: u64) -> String {
 fn duration(secs: u64) -> String {
     match secs {
         0..=59 => format!("{secs} s"),
+        60..=599 if !secs.is_multiple_of(60) => format!("{} min {} s", secs / 60, secs % 60),
         60..=3599 => format!("{} min", secs / 60),
         _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
     }
@@ -154,12 +169,39 @@ fn direction_name(direction: Direction) -> &'static str {
 }
 
 fn describe(state: &RowState, now: u64) -> String {
+    let age = |at: u64| ago(now.saturating_sub(at));
     match state {
         RowState::Invalid(error) => format!("invalid: {error}"),
         RowState::Pending => "pending".to_string(),
-        RowState::Synced { at } => format!("synced, {}", ago(now.saturating_sub(*at))),
-        RowState::Retrying { at, message } => {
-            format!("RETRYING, {}: {message}", ago(now.saturating_sub(*at)))
+        RowState::Synced {
+            at,
+            copied: true,
+            last_copy: Some(copy),
+        } => format!(
+            "synced, {} (copy took {})",
+            age(*at),
+            duration(copy.took_secs)
+        ),
+        RowState::Synced {
+            at,
+            last_copy: Some(copy),
+            ..
+        } => format!(
+            "up to date, checked {}, last copy {} (took {})",
+            age(*at),
+            age(copy.finished_at),
+            duration(copy.took_secs)
+        ),
+        RowState::Synced { at, .. } => format!("up to date, checked {}", age(*at)),
+        RowState::Retrying {
+            at,
+            message,
+            last_copy,
+        } => {
+            let last = last_copy
+                .map(|copy| format!(" (last copy {})", age(copy.finished_at)))
+                .unwrap_or_default();
+            format!("RETRYING, {}: {message}{last}", age(*at))
         }
     }
 }
@@ -177,6 +219,13 @@ fn ago(secs: u64) -> String {
 mod tests {
     use super::*;
     use crate::{config::MIN_DELAY_MS, testutil::pair};
+
+    fn copy(finished_at: u64, took_secs: u64) -> LastCopy {
+        LastCopy {
+            finished_at,
+            took_secs,
+        }
+    }
 
     fn run_of(pair: &str, transfer: Transfer) -> Run {
         Run {
@@ -219,14 +268,14 @@ mod tests {
     #[test]
     fn entries_are_matched_by_resolved_key() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 7);
-        status.record("/a -> /c".into(), retrying("boom"), 9);
+        status.record("/a -> /b".into(), Health::Synced, 7, None);
+        status.record("/a -> /c".into(), retrying("boom"), 9, None);
 
         let rows = rows(&config_of(&[("/a", "/b"), ("/a", "/c")]), &status);
 
-        assert!(matches!(rows[0].state, RowState::Synced { at: 7 }));
+        assert!(matches!(rows[0].state, RowState::Synced { at: 7, .. }));
         assert!(
-            matches!(&rows[1].state, RowState::Retrying { at: 9, message } if message == "boom")
+            matches!(&rows[1].state, RowState::Retrying { at: 9, message, .. } if message == "boom")
         );
     }
 
@@ -241,8 +290,8 @@ mod tests {
     #[test]
     fn render_shows_service_and_each_state() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 940);
-        status.record("/a -> /c".into(), retrying("both sides changed"), 880);
+        status.record("/a -> /b".into(), Health::Synced, 940, Some(copy(940, 80)));
+        status.record("/a -> /c".into(), retrying("both sides changed"), 880, None);
         let rows = rows(
             &config_of(&[("/a", "/b"), ("/a", "/c"), ("/d", "/e")]),
             &status,
@@ -251,7 +300,7 @@ mod tests {
         let out = render(&service("active"), &Activity::Idle, &rows, 1000);
 
         assert!(out.starts_with("service: active (enabled)\n"));
-        assert!(out.contains("synced, 1 min ago"));
+        assert!(out.contains("synced, 1 min ago (copy took 1 min 20 s)"));
         assert!(out.contains("RETRYING, 2 min ago: both sides changed"));
         assert!(out.contains("pending"));
         assert!(!out.contains("stale"));
@@ -299,7 +348,7 @@ mod tests {
     #[test]
     fn clock_going_backwards_does_not_underflow() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 2000);
+        status.record("/a -> /b".into(), Health::Synced, 2000, None);
         let rows = rows(&config_of(&[("/a", "/b")]), &status);
         assert!(render(&service("active"), &Activity::Idle, &rows, 1000).contains("0 s ago"));
     }
@@ -345,7 +394,7 @@ mod tests {
     #[test]
     fn syncing_shows_percent_speed_and_eta() {
         let out = syncing_with(Some(progress(61, 55 * 1024 * 1024, Some(372))));
-        assert!(out.contains("(push, 61%, 55.0 MB/s, ETA 6 min, rsync pid 450426"));
+        assert!(out.contains("(push, 61%, 55.0 MB/s, ETA 6 min 12 s, rsync pid 450426"));
     }
 
     #[test]
@@ -378,5 +427,61 @@ mod tests {
         assert_eq!(duration(3599), "59 min");
         assert_eq!(duration(3600), "1 h 0 min");
         assert_eq!(duration(5400), "1 h 30 min");
+    }
+
+    fn line_for(status: &Status, now: u64) -> String {
+        let rows = rows(&config_of(&[("/a", "/b")]), status);
+        render(&service("active"), &Activity::Idle, &rows, now)
+            .lines()
+            .nth(1)
+            .expect("pair line")
+            .to_string()
+    }
+
+    #[test]
+    fn a_check_after_a_copy_shows_both_times_apart() {
+        let mut status = Status::default();
+        status.record("/a -> /b".into(), Health::Synced, 100, Some(copy(100, 80)));
+        status.record("/a -> /b".into(), Health::Synced, 960, None);
+
+        let line = line_for(&status, 1000);
+
+        assert!(
+            line.ends_with("up to date, checked 40 s ago, last copy 15 min ago (took 1 min 20 s)")
+        );
+    }
+
+    #[test]
+    fn a_synced_entry_without_copy_info_is_just_a_check() {
+        let mut status = Status::default();
+        status.record("/a -> /b".into(), Health::Synced, 940, None);
+        assert!(line_for(&status, 1000).ends_with("up to date, checked 1 min ago"));
+    }
+
+    #[test]
+    fn retrying_mentions_the_last_copy_when_there_was_one() {
+        let mut status = Status::default();
+        status.record("/a -> /b".into(), Health::Synced, 100, Some(copy(100, 5)));
+        status.record("/a -> /b".into(), retrying("boom"), 880, None);
+
+        let line = line_for(&status, 1000);
+
+        assert!(line.ends_with("RETRYING, 2 min ago: boom (last copy 15 min ago)"));
+    }
+
+    #[test]
+    fn retrying_without_any_copy_has_no_suffix() {
+        let mut status = Status::default();
+        status.record("/a -> /b".into(), retrying("boom"), 880, None);
+        assert!(line_for(&status, 1000).ends_with("RETRYING, 2 min ago: boom"));
+    }
+
+    #[test]
+    fn durations_keep_seconds_only_for_short_spans() {
+        assert_eq!(duration(80), "1 min 20 s");
+        assert_eq!(duration(120), "2 min");
+        assert_eq!(duration(599), "9 min 59 s");
+        assert_eq!(duration(600), "10 min");
+        assert_eq!(duration(1336), "22 min");
     }
 }
