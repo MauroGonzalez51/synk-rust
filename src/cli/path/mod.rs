@@ -41,15 +41,21 @@ pub fn run(args: Args) -> Result<()> {
             to,
             direction,
             delay,
-        } => add::add(
-            &file,
-            Pair {
+        } => {
+            let pair = Pair {
                 from,
                 to,
                 direction,
                 delay,
-            },
-        ),
+            };
+            if add::add(&file, pair.clone())? {
+                eprintln!(
+                    "warning: {} did not exist, created it. Is the disk mounted?",
+                    pair.to.display()
+                );
+            }
+            Ok(())
+        }
         Action::Remove { from, to } => remove::remove(&file, &from, &to),
         Action::List => list::list(&file),
     }
