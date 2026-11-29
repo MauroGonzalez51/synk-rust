@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "synk",
+    version,
     about = "Keep directory replicas in sync once they go quiet"
 )]
 struct Cli {
@@ -39,6 +40,20 @@ mod tests {
     #[test]
     fn command_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn version_flag_prints_name_and_cargo_version() {
+        for flag in ["--version", "-V"] {
+            let error = Cli::try_parse_from(["synk", flag])
+                .err()
+                .expect("exits early");
+            assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+            assert_eq!(
+                error.to_string().trim(),
+                format!("synk {}", env!("CARGO_PKG_VERSION"))
+            );
+        }
     }
 
     #[test]
