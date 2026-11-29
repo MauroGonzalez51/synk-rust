@@ -8,6 +8,10 @@ use anyhow::{Context, Result};
 use super::*;
 use crate::{config::MIN_DELAY_MS, testutil::temp_dir};
 
+fn go(pair: &ResolvedPair, state: &mut State) -> Result<Outcome> {
+    run(pair, state, None, &mut |_, _| {})
+}
+
 fn write(root: &Path, rel: &str, content: &str) -> Result<()> {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().context("no parent")?)?;
@@ -40,7 +44,7 @@ fn single_run_mirrors_and_deletes_extras() -> Result<()> {
     write(&to, "stale.txt", "old")?;
     let mut state = State::new();
 
-    let outcome = run(&pair(&from, &to, Direction::Single), &mut state)?;
+    let outcome = go(&pair(&from, &to, Direction::Single), &mut state)?;
 
     assert_eq!(outcome, Outcome::Settled);
     assert_eq!(fs::read_to_string(to.join("sub/b.txt"))?, "b");
@@ -57,7 +61,7 @@ fn both_first_sync_records_baseline() -> Result<()> {
     let pair = pair(&from, &to, Direction::Both);
     let mut state = State::new();
 
-    run(&pair, &mut state)?;
+    go(&pair, &mut state)?;
 
     assert_eq!(fs::read_to_string(to.join("a.txt"))?, "a");
     assert_eq!(state.get(&pair.key()), Some(&manifest::hash_dir(&from)?));
@@ -71,10 +75,10 @@ fn both_pulls_when_only_replica_changed() -> Result<()> {
     write(&from, "a.txt", "a")?;
     let pair = pair(&from, &to, Direction::Both);
     let mut state = State::new();
-    run(&pair, &mut state)?;
+    go(&pair, &mut state)?;
 
     write(&to, "from-replica.txt", "r")?;
-    run(&pair, &mut state)?;
+    go(&pair, &mut state)?;
 
     assert_eq!(fs::read_to_string(from.join("from-replica.txt"))?, "r");
     fs::remove_dir_all(root)?;
@@ -87,11 +91,11 @@ fn both_diverged_aborts_and_touches_nothing() -> Result<()> {
     write(&from, "a.txt", "a")?;
     let pair = pair(&from, &to, Direction::Both);
     let mut state = State::new();
-    run(&pair, &mut state)?;
+    go(&pair, &mut state)?;
 
     write(&from, "only-from.txt", "x")?;
     write(&to, "only-to.txt", "y")?;
-    assert!(run(&pair, &mut state).is_err());
+    assert!(go(&pair, &mut state).is_err());
 
     assert!(!from.join("only-to.txt").exists());
     assert!(!to.join("only-from.txt").exists());
@@ -105,10 +109,10 @@ fn run_in_sync_is_a_noop() -> Result<()> {
     write(&from, "a.txt", "a")?;
     let pair = pair(&from, &to, Direction::Both);
     let mut state = State::new();
-    run(&pair, &mut state)?;
+    go(&pair, &mut state)?;
     let before = state.clone();
 
-    assert_eq!(run(&pair, &mut state)?, Outcome::Settled);
+    assert_eq!(go(&pair, &mut state)?, Outcome::Settled);
 
     assert_eq!(state, before);
     fs::remove_dir_all(root)?;
@@ -121,7 +125,7 @@ fn empty_source_leaves_replica_intact() -> Result<()> {
     write(&to, "precious.txt", "keep")?;
     let mut state = State::new();
 
-    assert!(run(&pair(&from, &to, Direction::Single), &mut state).is_err());
+    assert!(go(&pair(&from, &to, Direction::Single), &mut state).is_err());
 
     assert_eq!(fs::read_to_string(to.join("precious.txt"))?, "keep");
     fs::remove_dir_all(root)?;
@@ -135,9 +139,69 @@ fn missing_side_is_an_error() -> Result<()> {
     let mut state = State::new();
 
     let missing = root.join("unmounted");
-    assert!(run(&pair(&from, &missing, Direction::Single), &mut state).is_err());
+    assert!(go(&pair(&from, &missing, Direction::Single), &mut state).is_err());
 
     assert!(!missing.exists());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn on_start_reports_direction_and_pid_only_when_rsync_runs() -> Result<()> {
+    let (root, from, to) = sides("mirror-on-start")?;
+    write(&from, "a.txt", "a")?;
+    let pair = pair(&from, &to, Direction::Single);
+    let mut state = State::new();
+    let mut starts = Vec::new();
+
+    run(&pair, &mut state, None, &mut |t, pid| starts.push((t, pid)))?;
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].0, Transfer::Push);
+    assert!(starts[0].1 > 0);
+
+    run(&pair, &mut state, None, &mut |t, pid| starts.push((t, pid)))?;
+    assert_eq!(starts.len(), 1, "in sync: rsync must not start again");
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn resume_finishes_an_interrupted_push_instead_of_aborting() -> Result<()> {
+    let (root, from, to) = sides("mirror-resume")?;
+    write(&from, "a.txt", "a")?;
+    let pair = pair(&from, &to, Direction::Both);
+    let mut state = State::new();
+    go(&pair, &mut state)?;
+
+    // A push of `new.txt` died halfway: both sides now differ from the baseline.
+    write(&from, "new.txt", "n")?;
+    write(&to, "half-copied.txt", "h")?;
+    assert!(go(&pair, &mut state).is_err());
+
+    let outcome = run(&pair, &mut state, Some(Transfer::Push), &mut |_, _| {})?;
+
+    assert_eq!(outcome, Outcome::Settled);
+    assert_eq!(fs::read_to_string(to.join("new.txt"))?, "n");
+    assert!(!to.join("half-copied.txt").exists());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn resume_refuses_an_empty_source() -> Result<()> {
+    let (root, from, to) = sides("mirror-resume-empty")?;
+    write(&to, "precious.txt", "keep")?;
+    let pair = pair(&from, &to, Direction::Both);
+
+    let result = run(
+        &pair,
+        &mut State::new(),
+        Some(Transfer::Push),
+        &mut |_, _| {},
+    );
+
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(to.join("precious.txt"))?, "keep");
     fs::remove_dir_all(root)?;
     Ok(())
 }

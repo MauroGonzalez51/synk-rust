@@ -1,11 +1,21 @@
 use crate::{
     config::{Config, Direction},
+    mirror::Transfer,
+    running::Run,
     status::{Health, Status},
 };
 
 pub(super) struct Service {
     pub active: String,
     pub enabled: String,
+}
+
+pub(super) enum Activity {
+    Idle,
+    /// An rsync is copying right now.
+    Syncing(Run),
+    /// The daemon died mid-sync. The next daemon resumes it.
+    Interrupted(Run),
 }
 
 pub(super) enum RowState {
@@ -54,8 +64,9 @@ fn state_of(status: &Status, key: &str) -> RowState {
     }
 }
 
-pub(super) fn render(service: &Service, rows: &[Row], now: u64) -> String {
+pub(super) fn render(service: &Service, activity: &Activity, rows: &[Row], now: u64) -> String {
     let mut out = format!("service: {} ({})\n", service.active, service.enabled);
+    out.push_str(&activity_line(activity, now));
     if rows.is_empty() {
         out.push_str("no pairs configured\n");
     }
@@ -78,6 +89,31 @@ pub(super) fn render(service: &Service, rows: &[Row], now: u64) -> String {
     out
 }
 
+fn activity_line(activity: &Activity, now: u64) -> String {
+    match activity {
+        Activity::Idle => String::new(),
+        Activity::Syncing(run) => format!(
+            "syncing now: {} ({}, rsync pid {}, started {})\n",
+            run.pair,
+            transfer_name(run.transfer),
+            run.pid,
+            ago(now.saturating_sub(run.since))
+        ),
+        Activity::Interrupted(run) => format!(
+            "interrupted: {} ({}), the daemon resumes it when it runs\n",
+            run.pair,
+            transfer_name(run.transfer)
+        ),
+    }
+}
+
+fn transfer_name(transfer: Transfer) -> &'static str {
+    match transfer {
+        Transfer::Push => "push",
+        Transfer::Pull => "pull",
+    }
+}
+
 fn direction_name(direction: Direction) -> &'static str {
     match direction {
         Direction::Single => "single",
@@ -89,7 +125,7 @@ fn describe(state: &RowState, now: u64) -> String {
     match state {
         RowState::Invalid(error) => format!("invalid: {error}"),
         RowState::Pending => "pending".to_string(),
-        RowState::Synced { at } => format!("in sync, {}", ago(now.saturating_sub(*at))),
+        RowState::Synced { at } => format!("synced, {}", ago(now.saturating_sub(*at))),
         RowState::Retrying { at, message } => {
             format!("RETRYING, {}: {message}", ago(now.saturating_sub(*at)))
         }
@@ -109,6 +145,15 @@ fn ago(secs: u64) -> String {
 mod tests {
     use super::*;
     use crate::{config::MIN_DELAY_MS, testutil::pair};
+
+    fn run_of(pair: &str, transfer: Transfer) -> Run {
+        Run {
+            pair: pair.to_string(),
+            transfer,
+            pid: 450426,
+            since: 940,
+        }
+    }
 
     fn config_of(pairs: &[(&str, &str)]) -> Config {
         Config {
@@ -170,10 +215,10 @@ mod tests {
             &status,
         );
 
-        let out = render(&service("active"), &rows, 1000);
+        let out = render(&service("active"), &Activity::Idle, &rows, 1000);
 
         assert!(out.starts_with("service: active (enabled)\n"));
-        assert!(out.contains("in sync, 1 min ago"));
+        assert!(out.contains("synced, 1 min ago"));
         assert!(out.contains("RETRYING, 2 min ago: both sides changed"));
         assert!(out.contains("pending"));
         assert!(!out.contains("stale"));
@@ -185,7 +230,7 @@ mod tests {
             &config_of(&[("/a", "/b"), ("/long/path", "/other/place")]),
             &Status::default(),
         );
-        let out = render(&service("active"), &rows, 0);
+        let out = render(&service("active"), &Activity::Idle, &rows, 0);
         let columns: Vec<_> = out
             .lines()
             .skip(1)
@@ -196,14 +241,14 @@ mod tests {
 
     #[test]
     fn render_warns_when_the_service_is_not_active() {
-        let out = render(&service("inactive"), &[], 0);
+        let out = render(&service("inactive"), &Activity::Idle, &[], 0);
         assert!(out.contains("service: inactive (enabled)"));
         assert!(out.contains("statuses may be stale"));
     }
 
     #[test]
     fn render_without_pairs_says_so() {
-        let out = render(&service("active"), &[], 0);
+        let out = render(&service("active"), &Activity::Idle, &[], 0);
         assert!(out.contains("no pairs configured"));
     }
 
@@ -223,6 +268,27 @@ mod tests {
         let mut status = Status::default();
         status.record("/a -> /b".into(), Health::Synced, 2000);
         let rows = rows(&config_of(&[("/a", "/b")]), &status);
-        assert!(render(&service("active"), &rows, 1000).contains("0 s ago"));
+        assert!(render(&service("active"), &Activity::Idle, &rows, 1000).contains("0 s ago"));
+    }
+
+    #[test]
+    fn syncing_now_shows_pair_pid_and_age() {
+        let activity = Activity::Syncing(run_of("/a -> /b", Transfer::Push));
+        let out = render(&service("active"), &activity, &[], 1000);
+        assert!(out.contains("syncing now: /a -> /b (push, rsync pid 450426, started 1 min ago)"));
+    }
+
+    #[test]
+    fn interrupted_run_says_it_will_resume() {
+        let activity = Activity::Interrupted(run_of("/a -> /b", Transfer::Pull));
+        let out = render(&service("inactive"), &activity, &[], 1000);
+        assert!(out.contains("interrupted: /a -> /b (pull)"));
+        assert!(out.contains("resumes it"));
+    }
+
+    #[test]
+    fn idle_adds_no_activity_line() {
+        let out = render(&service("active"), &Activity::Idle, &[], 0);
+        assert!(!out.contains("syncing") && !out.contains("interrupted"));
     }
 }

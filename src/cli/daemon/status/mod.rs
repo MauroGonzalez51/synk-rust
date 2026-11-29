@@ -5,8 +5,8 @@ use std::process::Command;
 use anyhow::Result;
 
 use super::SERVICE;
-use crate::{config, status};
-use render::Service;
+use crate::{config, running, status};
+use render::{Activity, Service};
 
 pub(super) fn run() -> Result<()> {
     let config = config::file()?.load()?;
@@ -15,9 +15,22 @@ pub(super) fn run() -> Result<()> {
         active: probe("is-active"),
         enabled: probe("is-enabled"),
     };
+    let activity = activity(running::file()?.load()?.current);
     let rows = render::rows(&config, &status);
-    print!("{}", render::render(&service, &rows, status::now_secs()));
+    print!(
+        "{}",
+        render::render(&service, &activity, &rows, status::now_secs())
+    );
     Ok(())
+}
+
+// A record with its rsync still alive is a sync in progress. Otherwise it was cut short.
+fn activity(current: Option<running::Run>) -> Activity {
+    match current {
+        None => Activity::Idle,
+        Some(run) if running::rsync_alive(run.pid) => Activity::Syncing(run),
+        Some(run) => Activity::Interrupted(run),
+    }
 }
 
 fn probe_command(verb: &str) -> Command {
@@ -52,6 +65,42 @@ mod tests {
         assert_eq!(command.get_program(), "systemctl");
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args, ["--user", "is-active", "synk"]);
+    }
+
+    fn run_with_pid(pid: u32) -> running::Run {
+        running::Run {
+            pair: "/a -> /b".into(),
+            transfer: crate::mirror::Transfer::Push,
+            pid,
+            since: 1,
+        }
+    }
+
+    #[test]
+    fn no_record_is_idle() {
+        assert!(matches!(activity(None), Activity::Idle));
+    }
+
+    #[test]
+    fn record_with_a_dead_rsync_is_interrupted() {
+        let activity = activity(Some(run_with_pid(u32::MAX)));
+        assert!(matches!(activity, Activity::Interrupted(_)));
+    }
+
+    #[test]
+    fn record_with_a_live_rsync_is_syncing() -> Result<()> {
+        let dir = crate::testutil::temp_dir("status-activity")?;
+        let mut child = crate::testutil::slow_rsync(&dir)?;
+
+        assert!(matches!(
+            activity(Some(run_with_pid(child.id()))),
+            Activity::Syncing(_)
+        ));
+
+        child.kill()?;
+        child.wait()?;
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]

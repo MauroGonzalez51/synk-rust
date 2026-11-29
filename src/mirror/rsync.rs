@@ -2,14 +2,17 @@ use std::{ffi::OsString, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 
-pub(super) fn rsync(src: &Path, dst: &Path) -> Result<()> {
-    let status = Command::new("rsync")
+/// Runs rsync and waits. `on_start` gets the child's pid as soon as it exists.
+pub(super) fn rsync(src: &Path, dst: &Path, on_start: &mut dyn FnMut(u32)) -> Result<()> {
+    let mut child = Command::new("rsync")
         .arg("-a")
         .arg("--delete")
         .arg(dir_arg(src))
         .arg(dir_arg(dst))
-        .status()
+        .spawn()
         .context("run rsync")?;
+    on_start(child.id());
+    let status = child.wait().context("wait for rsync")?;
     if !status.success() {
         bail!("rsync failed: {status}");
     }

@@ -1,4 +1,5 @@
 mod reload;
+mod running;
 mod status;
 mod sync;
 
@@ -18,20 +19,36 @@ use crate::{
     testutil::{pair, temp_dir},
 };
 
+pub(super) fn files_in(dir: &Path) -> Files {
+    Files {
+        config: JsonFile::new(dir.join("cfg/config.json")),
+        state: JsonFile::new(dir.join("state/state.json")),
+        status: JsonFile::new(dir.join("state/status.json")),
+        running: JsonFile::new(dir.join("state/running.json")),
+        lock: dir.join("state/daemon.lock"),
+    }
+}
+
 pub(super) fn daemon_in(dir: &Path) -> Result<Daemon> {
-    Daemon::new(
-        JsonFile::new(dir.join("cfg/config.json")),
-        JsonFile::new(dir.join("state/state.json")),
-        JsonFile::new(dir.join("state/status.json")),
-    )
+    Daemon::new(files_in(dir))
 }
 
 // The config validates delay >= 60 s. Tests schedule short delays directly.
 pub(super) fn arm(daemon: &mut Daemon, from: &Path, to: &Path, delay: u64) -> String {
+    arm_as(daemon, from, to, delay, Direction::Single)
+}
+
+pub(super) fn arm_as(
+    daemon: &mut Daemon,
+    from: &Path,
+    to: &Path,
+    delay: u64,
+    direction: Direction,
+) -> String {
     let pair = ResolvedPair {
         from: from.to_path_buf(),
         to: to.to_path_buf(),
-        direction: Direction::Single,
+        direction,
         delay,
     };
     let key = pair.key();

@@ -23,3 +23,20 @@ pub fn pair(
         delay,
     }
 }
+
+/// An rsync throttled to ~1 KB/s, so it stays alive. The caller kills it.
+pub fn slow_rsync(dir: &std::path::Path) -> Result<std::process::Child> {
+    use std::process::{Command, Stdio};
+
+    let src = dir.join("big");
+    fs::write(&src, vec![0u8; 5_000_000])?;
+    let dst = dir.join("slow-dst");
+    fs::create_dir_all(&dst)?;
+    Ok(Command::new("rsync")
+        .arg("--bwlimit=1")
+        .arg(&src)
+        .arg(&dst)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?)
+}
