@@ -2,6 +2,9 @@
 name = "synk-rust"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+description = "Keep directory replicas in sync once the source goes quiet"
+repository = "https://github.com/MauroGonzalez51/synk-rust"
 
 [dependencies]
 anyhow = "1.0.105"

@@ -186,3 +186,7 @@ src/
 ```
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+
+## License
+
+[MIT](LICENSE)
