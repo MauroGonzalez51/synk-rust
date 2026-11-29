@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = "1.0.105"
 blake3 = "1.8.8"
 clap = { version = "4.6.10", features = ["derive"] }
+clap_autocomplete = "0.4.2"
 dirs = "7.0.0"
 notify = "9.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
