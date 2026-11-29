@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    config::PairId,
     mirror::{Progress, Transfer},
     state,
     store::JsonFile,
@@ -12,8 +13,7 @@ use crate::{
 /// An rsync the daemon started, so a restart can tell what it cut short.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
-    /// `ResolvedPair::key`.
-    pub pair: String,
+    pub pair: PairId,
     pub transfer: Transfer,
     /// rsync's pid.
     pub pid: u32,
@@ -43,7 +43,7 @@ pub fn rsync_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{slow_rsync, temp_dir};
+    use crate::testutil::{id, slow_rsync, temp_dir};
 
     #[test]
     fn missing_process_is_not_alive() {
@@ -72,7 +72,7 @@ mod tests {
     fn round_trips_through_json() -> Result<()> {
         let running = Running {
             current: Some(Run {
-                pair: "/a -> /b".into(),
+                pair: id("/a", "/b"),
                 transfer: Transfer::Pull,
                 pid: 42,
                 since: 7,
@@ -93,7 +93,8 @@ mod tests {
 
     #[test]
     fn a_record_from_before_progress_existed_still_loads() -> Result<()> {
-        let old = r#"{"current":{"pair":"/a -> /b","transfer":"push","pid":42,"since":7}}"#;
+        let old =
+            r#"{"current":{"pair":{"from":"/a","to":"/b"},"transfer":"push","pid":42,"since":7}}"#;
         let running: Running = serde_json::from_str(old)?;
         assert_eq!(running.current.expect("current").progress, None);
         Ok(())
@@ -108,7 +109,7 @@ mod tests {
             eta_secs: Some(90),
         };
         let run = Run {
-            pair: "/a -> /b".into(),
+            pair: id("/a", "/b"),
             transfer: Transfer::Push,
             pid: 1,
             since: 2,
@@ -117,5 +118,11 @@ mod tests {
         let back: Run = serde_json::from_str(&serde_json::to_string(&run)?)?;
         assert_eq!(back.progress, Some(progress));
         Ok(())
+    }
+
+    #[test]
+    fn the_old_text_pair_is_not_understood_so_callers_reset() {
+        let old = r#"{"current":{"pair":"/a -> /b","transfer":"push","pid":42,"since":7}}"#;
+        assert!(serde_json::from_str::<Running>(old).is_err());
     }
 }

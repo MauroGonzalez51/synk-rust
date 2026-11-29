@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Result};
 
 use crate::{
-    config::{self, Config, ResolvedPair},
+    config::{self, Config, PairId, ResolvedPair},
     mirror::{self, Outcome, Transfer},
     running::{self, Run, Running},
     state::{self, State},
@@ -101,9 +101,9 @@ impl Daemon {
             config: Config::default(),
             state: files.state.load()?,
             state_file: files.state,
-            status: files.status.load()?,
+            status: files.status.load_or_reset(),
             status_file: files.status,
-            interrupted: files.running.load()?.current,
+            interrupted: files.running.load_or_reset().current,
             running_file: files.running,
             schedule: Schedule::default(),
             watcher,
@@ -141,13 +141,13 @@ impl Daemon {
 
     fn apply(&mut self, config: Config) {
         let pairs = resolved(&config);
-        let keys: Vec<String> = pairs.iter().map(ResolvedPair::key).collect();
+        let ids: Vec<PairId> = pairs.iter().map(ResolvedPair::id).collect();
         self.schedule.replace(pairs, Instant::now());
-        self.status.retain(&keys);
+        self.status.retain(&ids);
         if self
             .interrupted
             .as_ref()
-            .is_some_and(|r| !keys.contains(&r.pair))
+            .is_some_and(|r| !ids.contains(&r.pair))
         {
             self.interrupted = None;
         }
@@ -193,7 +193,7 @@ impl Daemon {
 
     // True when the pair is settled. False means try again after another delay.
     fn sync_once(&mut self, pair: &ResolvedPair) -> bool {
-        let key = pair.key();
+        let label = pair.label();
         let (health, rsync_took) = match self.gate(pair) {
             Gate::StillRunning(pid) => (
                 Health::Retrying {
@@ -204,8 +204,8 @@ impl Daemon {
             Gate::Go(resume) => self.attempt(pair, resume),
         };
         match &health {
-            Health::Synced => eprintln!("synk: {key}: in sync"),
-            Health::Retrying { message } => eprintln!("synk: {key}: {message}, retrying"),
+            Health::Synced => eprintln!("synk: {label}: in sync"),
+            Health::Retrying { message } => eprintln!("synk: {label}: {message}, retrying"),
         }
         let settled = health == Health::Synced;
         let now = status::now_secs();
@@ -214,12 +214,12 @@ impl Daemon {
             finished_at: now,
             took_secs: took.as_secs(),
         });
-        self.status.record(key, health, now, copy);
+        self.status.record(pair.id(), health, now, copy);
         settled
     }
 
     fn gate(&mut self, pair: &ResolvedPair) -> Gate {
-        let Some(run) = self.interrupted.as_ref().filter(|r| r.pair == pair.key()) else {
+        let Some(run) = self.interrupted.as_ref().filter(|r| r.pair == pair.id()) else {
             return Gate::Go(None);
         };
         if running::rsync_alive(run.pid) {
@@ -237,7 +237,7 @@ impl Daemon {
         pair: &ResolvedPair,
         resume: Option<Transfer>,
     ) -> (Health, Option<Duration>) {
-        let mut recorder = Recorder::new(&self.running_file, pair.key(), PROGRESS_EVERY);
+        let mut recorder = Recorder::new(&self.running_file, pair.id(), PROGRESS_EVERY);
         let result = mirror::run(pair, &mut self.state, resume, &mut recorder);
         let rsync_took = recorder.finish();
         let health = match result {

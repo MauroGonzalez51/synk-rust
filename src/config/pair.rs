@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fmt, fs,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -36,6 +36,21 @@ pub struct ResolvedPair {
     pub delay: u64,
 }
 
+/// Which pair, by its resolved ends. Data, not a joined string: state, status and the
+/// running record are all keyed by this.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PairId {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// For people to read (logs, status). Never parse it back.
+impl fmt::Display for PairId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} -> {}", self.from.display(), self.to.display())
+    }
+}
+
 impl Pair {
     pub fn resolve(&self) -> Result<ResolvedPair> {
         let resolved = ResolvedPair {
@@ -59,20 +74,27 @@ impl ResolvedPair {
         Duration::from_millis(self.delay)
     }
 
-    pub fn key(&self) -> String {
-        format!("{} -> {}", self.from.display(), self.to.display())
+    pub fn id(&self) -> PairId {
+        PairId {
+            from: self.from.clone(),
+            to: self.to.clone(),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        self.id().to_string()
     }
 
     fn validate(&self) -> Result<()> {
         if self.delay < MIN_DELAY_MS {
             bail!(
                 "{}: delay {} ms below minimum {MIN_DELAY_MS} ms",
-                self.key(),
+                self.label(),
                 self.delay
             );
         }
         if self.from.starts_with(&self.to) || self.to.starts_with(&self.from) {
-            bail!("{}: paths must not be equal or nested", self.key());
+            bail!("{}: paths must not be equal or nested", self.label());
         }
         Ok(())
     }
@@ -150,6 +172,44 @@ mod tests {
     #[test]
     fn direction_serializes_lowercase() -> Result<()> {
         assert_eq!(serde_json::to_string(&Direction::Both)?, "\"both\"");
+        Ok(())
+    }
+
+    #[test]
+    fn id_is_the_two_resolved_ends() -> Result<()> {
+        let resolved = pair("/a", "/b", MIN_DELAY_MS).resolve()?;
+        assert_eq!(
+            resolved.id(),
+            PairId {
+                from: PathBuf::from("/a"),
+                to: PathBuf::from("/b"),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ids_that_would_print_alike_stay_different() -> Result<()> {
+        let tricky = pair("/a -> /b", "/c", MIN_DELAY_MS).resolve()?;
+        let plain = pair("/a", "/b -> /c", MIN_DELAY_MS).resolve()?;
+        assert_eq!(tricky.label(), plain.label());
+        assert_ne!(tricky.id(), plain.id());
+        Ok(())
+    }
+
+    #[test]
+    fn label_reads_from_arrow_to() -> Result<()> {
+        assert_eq!(
+            pair("/a", "/b", MIN_DELAY_MS).resolve()?.label(),
+            "/a -> /b"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn id_serializes_as_an_object_with_both_ends() -> Result<()> {
+        let id = pair("/a", "/b", MIN_DELAY_MS).resolve()?.id();
+        assert_eq!(serde_json::to_string(&id)?, r#"{"from":"/a","to":"/b"}"#);
         Ok(())
     }
 }

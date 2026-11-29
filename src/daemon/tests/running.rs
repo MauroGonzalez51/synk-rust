@@ -1,5 +1,8 @@
 use super::*;
-use crate::{config::Pair, testutil::slow_rsync};
+use crate::{
+    config::Pair,
+    testutil::{id, slow_rsync},
+};
 
 fn both_pair(from: &Path, to: &Path) -> Pair {
     Pair {
@@ -13,9 +16,9 @@ fn save_config(dir: &Path, pairs: Vec<Pair>) -> Result<()> {
     files_in(dir).config.save(&Config { paths: pairs })
 }
 
-fn save_run(dir: &Path, pair: &str, transfer: Transfer, pid: u32) -> Result<()> {
+fn save_run(dir: &Path, pair: PairId, transfer: Transfer, pid: u32) -> Result<()> {
     let run = Run {
-        pair: pair.to_string(),
+        pair,
         transfer,
         pid,
         since: 1,
@@ -24,8 +27,11 @@ fn save_run(dir: &Path, pair: &str, transfer: Transfer, pid: u32) -> Result<()> 
     files_in(dir).running.save(&Running { current: Some(run) })
 }
 
-fn key_of(from: &Path, to: &Path) -> String {
-    format!("{} -> {}", from.display(), to.display())
+fn id_of(from: &Path, to: &Path) -> PairId {
+    PairId {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+    }
 }
 
 fn saved_status(dir: &Path) -> Result<Status> {
@@ -89,7 +95,7 @@ fn interrupted_push_is_resumed_instead_of_reported_as_divergence() -> Result<()>
     fs::write(from.join("new.txt"), "n")?;
     fs::write(to.join("half-copied.txt"), "h")?;
     save_config(&dir, vec![both_pair(&from, &to)])?;
-    save_run(&dir, &key_of(&from, &to), Transfer::Push, u32::MAX)?;
+    save_run(&dir, id_of(&from, &to), Transfer::Push, u32::MAX)?;
     let mut daemon = daemon_in(&dir)?;
     assert!(daemon.interrupted.is_some());
     arm_as(&mut daemon, &from, &to, 100, Direction::Both);
@@ -102,7 +108,7 @@ fn interrupted_push_is_resumed_instead_of_reported_as_divergence() -> Result<()>
     assert!(daemon.interrupted.is_none());
     let status = saved_status(&dir)?;
     assert_eq!(
-        status.get(&key_of(&from, &to)).expect("recorded").health,
+        status.get(&id_of(&from, &to)).expect("recorded").health,
         Health::Synced
     );
     fs::remove_dir_all(dir)?;
@@ -129,7 +135,7 @@ fn without_a_record_the_same_state_is_a_divergence() -> Result<()> {
 #[test]
 fn record_of_a_pair_that_left_the_config_is_dropped() -> Result<()> {
     let dir = temp_dir("daemon-resume-gone")?;
-    save_run(&dir, "/gone -> /pair", Transfer::Push, u32::MAX)?;
+    save_run(&dir, id("/gone", "/pair"), Transfer::Push, u32::MAX)?;
 
     let daemon = daemon_in(&dir)?;
 
@@ -144,7 +150,7 @@ fn an_orphan_rsync_blocks_the_pair_until_it_ends() -> Result<()> {
     fs::write(from.join("a.txt"), "a")?;
     let mut orphan = slow_rsync(&dir)?;
     save_config(&dir, vec![pair(&from, &to, MIN_DELAY_MS)])?;
-    save_run(&dir, &key_of(&from, &to), Transfer::Push, orphan.id())?;
+    save_run(&dir, id_of(&from, &to), Transfer::Push, orphan.id())?;
     let mut daemon = daemon_in(&dir)?;
     arm(&mut daemon, &from, &to, 100);
 
@@ -152,7 +158,7 @@ fn an_orphan_rsync_blocks_the_pair_until_it_ends() -> Result<()> {
     daemon.run_due();
 
     let status = saved_status(&dir)?;
-    let entry = status.get(&key_of(&from, &to)).expect("recorded");
+    let entry = status.get(&id_of(&from, &to)).expect("recorded");
     assert!(
         matches!(&entry.health, Health::Retrying { message } if message.contains("still running"))
     );

@@ -35,6 +35,15 @@ impl<T: Serialize + DeserializeOwned + Default> JsonFile<T> {
         }
     }
 
+    /// For files that only cache what the daemon learned: if unreadable, say so and start
+    /// empty instead of refusing to run.
+    pub fn load_or_reset(&self) -> T {
+        self.load().unwrap_or_else(|e| {
+            eprintln!("synk: ignoring {}: {e:#}", self.path.display());
+            T::default()
+        })
+    }
+
     // Write to a temp file then rename: readers never see a half-written file.
     pub fn save(&self, value: &T) -> Result<()> {
         let parent = self.path.parent().context("path has no parent")?;
@@ -91,6 +100,27 @@ mod tests {
         let path = dir.join("f.json");
         fs::write(&path, b"{not json")?;
         assert!(JsonFile::<Map>::new(path).load().is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn load_or_reset_starts_empty_on_a_corrupt_file() -> Result<()> {
+        let dir = temp_dir("store-reset")?;
+        let path = dir.join("f.json");
+        fs::write(&path, b"{not json")?;
+        assert!(JsonFile::<Map>::new(path).load_or_reset().is_empty());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn load_or_reset_keeps_a_good_file() -> Result<()> {
+        let dir = temp_dir("store-keep")?;
+        let file = JsonFile::<Map>::new(dir.join("f.json"));
+        let value = Map::from([("k".to_string(), "v".to_string())]);
+        file.save(&value)?;
+        assert_eq!(file.load_or_reset(), value);
         fs::remove_dir_all(dir)?;
         Ok(())
     }

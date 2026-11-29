@@ -111,14 +111,14 @@ fn state_is_saved_after_a_sync() -> Result<()> {
         direction: Direction::Both,
         delay: 100,
     };
-    let key = pair.key();
+    let id = pair.id();
     daemon.schedule.replace(vec![pair], Instant::now());
 
     thread::sleep(Duration::from_millis(150));
     daemon.run_due();
 
     let saved = JsonFile::<State>::new(dir.join("state/state.json")).load()?;
-    assert!(saved.contains_key(&key));
+    assert!(saved.baseline(&id).is_some());
     fs::remove_dir_all(dir)?;
     Ok(())
 }

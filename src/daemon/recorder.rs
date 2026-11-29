@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
+    config::PairId,
     mirror::{Observer, Progress, Transfer},
     running::{Run, Running},
     status,
@@ -11,7 +12,7 @@ use crate::{
 /// written at most once per `every`, since rsync reports far more often than anyone reads.
 pub(super) struct Recorder<'a> {
     file: &'a JsonFile<Running>,
-    pair: String,
+    pair: PairId,
     every: Duration,
     run: Option<Run>,
     started_at: Option<Instant>,
@@ -19,7 +20,7 @@ pub(super) struct Recorder<'a> {
 }
 
 impl<'a> Recorder<'a> {
-    pub(super) fn new(file: &'a JsonFile<Running>, pair: String, every: Duration) -> Self {
+    pub(super) fn new(file: &'a JsonFile<Running>, pair: PairId, every: Duration) -> Self {
         Self {
             file,
             pair,
@@ -81,9 +82,11 @@ impl Observer for Recorder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::temp_dir;
+    use crate::testutil::{id, temp_dir};
 
-    const PAIR: &str = "/a -> /b";
+    fn pair() -> PairId {
+        id("/a", "/b")
+    }
 
     fn progress(percent: u8) -> Progress {
         Progress {
@@ -102,14 +105,14 @@ mod tests {
     fn started_records_the_run_right_away() -> anyhow::Result<()> {
         let dir = temp_dir("recorder-started")?;
         let file = JsonFile::new(dir.join("running.json"));
-        let mut recorder = Recorder::new(&file, PAIR.into(), Duration::from_secs(60));
+        let mut recorder = Recorder::new(&file, pair(), Duration::from_secs(60));
 
         recorder.started(Transfer::Pull, 42);
 
         let run = current(&file).expect("recorded");
         assert_eq!(
-            (run.pair.as_str(), run.transfer, run.pid),
-            (PAIR, Transfer::Pull, 42)
+            (run.pair, run.transfer, run.pid),
+            (pair(), Transfer::Pull, 42)
         );
         assert_eq!(run.progress, None);
         std::fs::remove_dir_all(dir)?;
@@ -120,7 +123,7 @@ mod tests {
     fn progress_is_written_at_most_once_per_interval() -> anyhow::Result<()> {
         let dir = temp_dir("recorder-throttle")?;
         let file = JsonFile::new(dir.join("running.json"));
-        let mut recorder = Recorder::new(&file, PAIR.into(), Duration::from_secs(3600));
+        let mut recorder = Recorder::new(&file, pair(), Duration::from_secs(3600));
         recorder.started(Transfer::Push, 1);
 
         recorder.progress(progress(10));
@@ -135,7 +138,7 @@ mod tests {
     fn progress_is_written_once_the_interval_has_passed() -> anyhow::Result<()> {
         let dir = temp_dir("recorder-interval")?;
         let file = JsonFile::new(dir.join("running.json"));
-        let mut recorder = Recorder::new(&file, PAIR.into(), Duration::ZERO);
+        let mut recorder = Recorder::new(&file, pair(), Duration::ZERO);
         recorder.started(Transfer::Push, 1);
 
         recorder.progress(progress(10));
@@ -156,7 +159,7 @@ mod tests {
     fn progress_before_start_is_ignored() -> anyhow::Result<()> {
         let dir = temp_dir("recorder-early")?;
         let file = JsonFile::new(dir.join("running.json"));
-        let mut recorder = Recorder::new(&file, PAIR.into(), Duration::ZERO);
+        let mut recorder = Recorder::new(&file, pair(), Duration::ZERO);
 
         recorder.progress(progress(10));
 
@@ -169,7 +172,7 @@ mod tests {
     fn finish_clears_what_it_recorded() -> anyhow::Result<()> {
         let dir = temp_dir("recorder-finish")?;
         let file = JsonFile::new(dir.join("running.json"));
-        let mut recorder = Recorder::new(&file, PAIR.into(), Duration::ZERO);
+        let mut recorder = Recorder::new(&file, pair(), Duration::ZERO);
         recorder.started(Transfer::Push, 1);
 
         assert!(recorder.finish().is_some());
@@ -184,7 +187,7 @@ mod tests {
         let dir = temp_dir("recorder-untouched")?;
         let file = JsonFile::new(dir.join("running.json"));
         let older = Run {
-            pair: "/other -> /pair".into(),
+            pair: id("/other", "/pair"),
             transfer: Transfer::Push,
             pid: 9,
             since: 1,
@@ -194,10 +197,7 @@ mod tests {
             current: Some(older.clone()),
         })?;
 
-        assert_eq!(
-            Recorder::new(&file, PAIR.into(), Duration::ZERO).finish(),
-            None
-        );
+        assert_eq!(Recorder::new(&file, pair(), Duration::ZERO).finish(), None);
 
         assert_eq!(current(&file), Some(older));
         std::fs::remove_dir_all(dir)?;

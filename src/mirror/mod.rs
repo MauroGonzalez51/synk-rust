@@ -43,9 +43,8 @@ pub fn run(
     let from = manifest::hash_dir(&pair.from)?;
     let to = manifest::hash_dir(&pair.to)?;
     let baseline = state
-        .get(&pair.key())
-        .cloned()
-        .unwrap_or_else(manifest::empty_hash);
+        .baseline(&pair.id())
+        .map_or_else(manifest::empty_hash, str::to_string);
 
     let Some(transfer) = decide(pair.direction, &from, &to, &baseline, resume)? else {
         return Ok(record(pair, state, from));
@@ -73,7 +72,7 @@ fn settle(pair: &ResolvedPair, state: &mut State) -> Result<Outcome> {
 // Only `both` needs a baseline to tell which side moved.
 fn record(pair: &ResolvedPair, state: &mut State, hash: String) -> Outcome {
     if pair.direction == Direction::Both {
-        state.insert(pair.key(), hash);
+        state.set(pair.id(), hash);
     }
     Outcome::Settled
 }

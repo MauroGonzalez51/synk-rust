@@ -42,7 +42,7 @@ fn single_run_mirrors_and_deletes_extras() -> Result<()> {
     write(&from, "a.txt", "a")?;
     write(&from, "sub/b.txt", "b")?;
     write(&to, "stale.txt", "old")?;
-    let mut state = State::new();
+    let mut state = State::default();
 
     let outcome = go(&pair(&from, &to, Direction::Single), &mut state)?;
 
@@ -59,12 +59,15 @@ fn both_first_sync_records_baseline() -> Result<()> {
     let (root, from, to) = sides("mirror-both-first")?;
     write(&from, "a.txt", "a")?;
     let pair = pair(&from, &to, Direction::Both);
-    let mut state = State::new();
+    let mut state = State::default();
 
     go(&pair, &mut state)?;
 
     assert_eq!(fs::read_to_string(to.join("a.txt"))?, "a");
-    assert_eq!(state.get(&pair.key()), Some(&manifest::hash_dir(&from)?));
+    assert_eq!(
+        state.baseline(&pair.id()),
+        Some(manifest::hash_dir(&from)?.as_str())
+    );
     fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -74,7 +77,7 @@ fn both_pulls_when_only_replica_changed() -> Result<()> {
     let (root, from, to) = sides("mirror-both-pull")?;
     write(&from, "a.txt", "a")?;
     let pair = pair(&from, &to, Direction::Both);
-    let mut state = State::new();
+    let mut state = State::default();
     go(&pair, &mut state)?;
 
     write(&to, "from-replica.txt", "r")?;
@@ -90,7 +93,7 @@ fn both_diverged_aborts_and_touches_nothing() -> Result<()> {
     let (root, from, to) = sides("mirror-both-diverged")?;
     write(&from, "a.txt", "a")?;
     let pair = pair(&from, &to, Direction::Both);
-    let mut state = State::new();
+    let mut state = State::default();
     go(&pair, &mut state)?;
 
     write(&from, "only-from.txt", "x")?;
@@ -108,7 +111,7 @@ fn run_in_sync_is_a_noop() -> Result<()> {
     let (root, from, to) = sides("mirror-noop")?;
     write(&from, "a.txt", "a")?;
     let pair = pair(&from, &to, Direction::Both);
-    let mut state = State::new();
+    let mut state = State::default();
     go(&pair, &mut state)?;
     let before = state.clone();
 
@@ -123,7 +126,7 @@ fn run_in_sync_is_a_noop() -> Result<()> {
 fn empty_source_leaves_replica_intact() -> Result<()> {
     let (root, from, to) = sides("mirror-empty-source")?;
     write(&to, "precious.txt", "keep")?;
-    let mut state = State::new();
+    let mut state = State::default();
 
     assert!(go(&pair(&from, &to, Direction::Single), &mut state).is_err());
 
@@ -136,7 +139,7 @@ fn empty_source_leaves_replica_intact() -> Result<()> {
 fn missing_side_is_an_error() -> Result<()> {
     let (root, from, _to) = sides("mirror-missing")?;
     write(&from, "a.txt", "a")?;
-    let mut state = State::new();
+    let mut state = State::default();
 
     let missing = root.join("unmounted");
     assert!(go(&pair(&from, &missing, Direction::Single), &mut state).is_err());
@@ -167,7 +170,7 @@ fn observer_hears_direction_pid_and_progress_only_when_rsync_runs() -> Result<()
     let (root, from, to) = sides("mirror-observer")?;
     write(&from, "a.txt", &"x".repeat(100_000))?;
     let pair = pair(&from, &to, Direction::Single);
-    let mut state = State::new();
+    let mut state = State::default();
     let mut recorder = Recorder::default();
 
     run(&pair, &mut state, None, &mut recorder)?;
@@ -195,7 +198,7 @@ fn resume_finishes_an_interrupted_push_instead_of_aborting() -> Result<()> {
     let (root, from, to) = sides("mirror-resume")?;
     write(&from, "a.txt", "a")?;
     let pair = pair(&from, &to, Direction::Both);
-    let mut state = State::new();
+    let mut state = State::default();
     go(&pair, &mut state)?;
 
     // A push of `new.txt` died halfway: both sides now differ from the baseline.
@@ -218,7 +221,7 @@ fn resume_refuses_an_empty_source() -> Result<()> {
     write(&to, "precious.txt", "keep")?;
     let pair = pair(&from, &to, Direction::Both);
 
-    let result = run(&pair, &mut State::new(), Some(Transfer::Push), &mut ());
+    let result = run(&pair, &mut State::default(), Some(Transfer::Push), &mut ());
 
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(to.join("precious.txt"))?, "keep");

@@ -39,12 +39,12 @@ fn frame(snapshot: &str, interval: u64, clear: bool) -> String {
 
 fn snapshot() -> Result<String> {
     let config = config::file()?.load()?;
-    let status = status::file()?.load()?;
+    let status = status::file()?.load_or_reset();
     let service = Service {
         active: probe("is-active"),
         enabled: probe("is-enabled"),
     };
-    let activity = activity(running::file()?.load()?.current);
+    let activity = activity(running::file()?.load_or_reset().current);
     let rows = render::rows(&config, &status);
     Ok(render::render(
         &service,
@@ -114,7 +114,7 @@ mod tests {
 
     fn run_with_pid(pid: u32) -> running::Run {
         running::Run {
-            pair: "/a -> /b".into(),
+            pair: crate::testutil::id("/a", "/b"),
             transfer: crate::mirror::Transfer::Push,
             pid,
             since: 1,

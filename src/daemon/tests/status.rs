@@ -1,4 +1,5 @@
 use super::*;
+use crate::testutil::id;
 
 #[test]
 fn status_records_a_successful_sync() -> Result<()> {
@@ -88,13 +89,13 @@ fn status_forgets_pairs_removed_from_the_config() -> Result<()> {
     let mut daemon = daemon_in(&dir)?;
     daemon
         .status
-        .record("gone -> pair".into(), Health::Synced, 1, None);
+        .record(id("gone", "pair"), Health::Synced, 1, None);
 
     daemon.apply(Config::default());
 
-    assert!(daemon.status.get("gone -> pair").is_none());
+    assert!(daemon.status.get(&id("gone", "pair")).is_none());
     let saved = JsonFile::<Status>::new(dir.join("state/status.json")).load()?;
-    assert!(saved.get("gone -> pair").is_none());
+    assert!(saved.get(&id("gone", "pair")).is_none());
     fs::remove_dir_all(dir)?;
     Ok(())
 }

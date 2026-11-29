@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, Direction},
+    config::{Config, Direction, PairId},
     mirror::{Progress, Transfer},
     running::Run,
     status::{Health, LastCopy, Status},
@@ -52,16 +52,16 @@ pub(super) fn rows(config: &Config, status: &Status) -> Vec<Row> {
                 state: RowState::Invalid(format!("{e:#}")),
             },
             Ok(resolved) => Row {
-                key: resolved.key(),
+                key: resolved.label(),
                 direction: pair.direction,
-                state: state_of(status, &resolved.key()),
+                state: state_of(status, &resolved.id()),
             },
         })
         .collect()
 }
 
-fn state_of(status: &Status, key: &str) -> RowState {
-    let Some(entry) = status.get(key) else {
+fn state_of(status: &Status, pair: &PairId) -> RowState {
+    let Some(entry) = status.get(pair) else {
         return RowState::Pending;
     };
     match &entry.health {
@@ -218,7 +218,10 @@ fn ago(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::MIN_DELAY_MS, testutil::pair};
+    use crate::{
+        config::MIN_DELAY_MS,
+        testutil::{id, pair},
+    };
 
     fn copy(finished_at: u64, took_secs: u64) -> LastCopy {
         LastCopy {
@@ -227,9 +230,9 @@ mod tests {
         }
     }
 
-    fn run_of(pair: &str, transfer: Transfer) -> Run {
+    fn run_of(transfer: Transfer) -> Run {
         Run {
-            pair: pair.to_string(),
+            pair: id("/a", "/b"),
             transfer,
             pid: 450426,
             since: 940,
@@ -268,8 +271,8 @@ mod tests {
     #[test]
     fn entries_are_matched_by_resolved_key() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 7, None);
-        status.record("/a -> /c".into(), retrying("boom"), 9, None);
+        status.record(id("/a", "/b"), Health::Synced, 7, None);
+        status.record(id("/a", "/c"), retrying("boom"), 9, None);
 
         let rows = rows(&config_of(&[("/a", "/b"), ("/a", "/c")]), &status);
 
@@ -290,8 +293,8 @@ mod tests {
     #[test]
     fn render_shows_service_and_each_state() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 940, Some(copy(940, 80)));
-        status.record("/a -> /c".into(), retrying("both sides changed"), 880, None);
+        status.record(id("/a", "/b"), Health::Synced, 940, Some(copy(940, 80)));
+        status.record(id("/a", "/c"), retrying("both sides changed"), 880, None);
         let rows = rows(
             &config_of(&[("/a", "/b"), ("/a", "/c"), ("/d", "/e")]),
             &status,
@@ -348,21 +351,21 @@ mod tests {
     #[test]
     fn clock_going_backwards_does_not_underflow() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 2000, None);
+        status.record(id("/a", "/b"), Health::Synced, 2000, None);
         let rows = rows(&config_of(&[("/a", "/b")]), &status);
         assert!(render(&service("active"), &Activity::Idle, &rows, 1000).contains("0 s ago"));
     }
 
     #[test]
     fn syncing_now_shows_pair_pid_and_age() {
-        let activity = Activity::Syncing(run_of("/a -> /b", Transfer::Push));
+        let activity = Activity::Syncing(run_of(Transfer::Push));
         let out = render(&service("active"), &activity, &[], 1000);
         assert!(out.contains("syncing now: /a -> /b (push, rsync pid 450426, started 1 min ago)"));
     }
 
     #[test]
     fn interrupted_run_says_it_will_resume() {
-        let activity = Activity::Interrupted(run_of("/a -> /b", Transfer::Pull));
+        let activity = Activity::Interrupted(run_of(Transfer::Pull));
         let out = render(&service("inactive"), &activity, &[], 1000);
         assert!(out.contains("interrupted: /a -> /b (pull)"));
         assert!(out.contains("resumes it"));
@@ -377,7 +380,7 @@ mod tests {
     fn syncing_with(progress: Option<Progress>) -> String {
         let run = Run {
             progress,
-            ..run_of("/a -> /b", Transfer::Push)
+            ..run_of(Transfer::Push)
         };
         render(&service("active"), &Activity::Syncing(run), &[], 1000)
     }
@@ -441,8 +444,8 @@ mod tests {
     #[test]
     fn a_check_after_a_copy_shows_both_times_apart() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 100, Some(copy(100, 80)));
-        status.record("/a -> /b".into(), Health::Synced, 960, None);
+        status.record(id("/a", "/b"), Health::Synced, 100, Some(copy(100, 80)));
+        status.record(id("/a", "/b"), Health::Synced, 960, None);
 
         let line = line_for(&status, 1000);
 
@@ -454,15 +457,15 @@ mod tests {
     #[test]
     fn a_synced_entry_without_copy_info_is_just_a_check() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 940, None);
+        status.record(id("/a", "/b"), Health::Synced, 940, None);
         assert!(line_for(&status, 1000).ends_with("up to date, checked 1 min ago"));
     }
 
     #[test]
     fn retrying_mentions_the_last_copy_when_there_was_one() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), Health::Synced, 100, Some(copy(100, 5)));
-        status.record("/a -> /b".into(), retrying("boom"), 880, None);
+        status.record(id("/a", "/b"), Health::Synced, 100, Some(copy(100, 5)));
+        status.record(id("/a", "/b"), retrying("boom"), 880, None);
 
         let line = line_for(&status, 1000);
 
@@ -472,7 +475,7 @@ mod tests {
     #[test]
     fn retrying_without_any_copy_has_no_suffix() {
         let mut status = Status::default();
-        status.record("/a -> /b".into(), retrying("boom"), 880, None);
+        status.record(id("/a", "/b"), retrying("boom"), 880, None);
         assert!(line_for(&status, 1000).ends_with("RETRYING, 2 min ago: boom"));
     }
 

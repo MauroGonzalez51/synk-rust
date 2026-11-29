@@ -34,7 +34,7 @@ pub(super) fn daemon_in(dir: &Path) -> Result<Daemon> {
 }
 
 // The config validates delay >= 60 s. Tests schedule short delays directly.
-pub(super) fn arm(daemon: &mut Daemon, from: &Path, to: &Path, delay: u64) -> String {
+pub(super) fn arm(daemon: &mut Daemon, from: &Path, to: &Path, delay: u64) -> PairId {
     arm_as(daemon, from, to, delay, Direction::Single)
 }
 
@@ -44,14 +44,14 @@ pub(super) fn arm_as(
     to: &Path,
     delay: u64,
     direction: Direction,
-) -> String {
+) -> PairId {
     let pair = ResolvedPair {
         from: from.to_path_buf(),
         to: to.to_path_buf(),
         direction,
         delay,
     };
-    let key = pair.key();
+    let key = pair.id();
     daemon.schedule.replace(vec![pair], Instant::now());
     daemon.watcher.sync(&daemon.schedule.roots());
     key

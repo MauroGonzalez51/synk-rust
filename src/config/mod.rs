@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::JsonFile;
 
-pub use pair::{Direction, MIN_DELAY_MS, Pair, ResolvedPair};
+pub use pair::{Direction, MIN_DELAY_MS, Pair, PairId, ResolvedPair};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -23,7 +23,7 @@ impl Config {
             .iter()
             .any(|p| p.matches(&resolved.from, &resolved.to))
         {
-            bail!("{}: already configured", resolved.key());
+            bail!("{}: already configured", resolved.label());
         }
         self.paths.push(pair);
         Ok(())

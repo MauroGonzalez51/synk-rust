@@ -40,3 +40,11 @@ pub fn slow_rsync(dir: &std::path::Path) -> Result<std::process::Child> {
         .stderr(Stdio::null())
         .spawn()?)
 }
+
+/// A pair id for tests.
+pub fn id(from: &str, to: &str) -> crate::config::PairId {
+    crate::config::PairId {
+        from: from.into(),
+        to: to.into(),
+    }
+}
