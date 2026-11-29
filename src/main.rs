@@ -4,6 +4,7 @@ mod daemon;
 mod manifest;
 mod mirror;
 mod state;
+mod status;
 mod store;
 #[cfg(test)]
 mod testutil;

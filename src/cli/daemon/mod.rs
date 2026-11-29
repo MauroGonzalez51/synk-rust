@@ -1,10 +1,13 @@
 mod restart;
+mod status;
 mod unit;
 
 use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Args as ClapArgs, Subcommand};
+
+const SERVICE: &str = "synk";
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -16,6 +19,8 @@ pub struct Args {
 enum Action {
     /// Restart the systemd user service.
     Restart,
+    /// Show the service state and the last outcome of each pair.
+    Status,
     /// Print the systemd user unit to stdout.
     Unit {
         /// Binary the unit runs. Defaults to the running executable.
@@ -28,6 +33,7 @@ pub fn run(args: Args) -> Result<()> {
     match args.action {
         None => crate::daemon::run(),
         Some(Action::Restart) => restart::restart(),
+        Some(Action::Status) => status::run(),
         Some(Action::Unit { exec }) => unit::print(exec),
     }
 }
@@ -54,6 +60,13 @@ mod tests {
     fn restart_parses() -> Result<()> {
         let wrapper = Wrapper::try_parse_from(["t", "restart"])?;
         assert!(matches!(wrapper.args.action, Some(Action::Restart)));
+        Ok(())
+    }
+
+    #[test]
+    fn status_parses() -> Result<()> {
+        let wrapper = Wrapper::try_parse_from(["t", "status"])?;
+        assert!(matches!(wrapper.args.action, Some(Action::Status)));
         Ok(())
     }
 

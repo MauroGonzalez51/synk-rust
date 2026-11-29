@@ -2,7 +2,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-const SERVICE: &str = "synk";
+use super::SERVICE;
 
 fn command() -> Command {
     let mut command = Command::new("systemctl");
