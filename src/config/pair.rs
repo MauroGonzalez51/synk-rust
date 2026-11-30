@@ -85,6 +85,14 @@ impl ResolvedPair {
         self.id().to_string()
     }
 
+    /// The first end that is certainly not there, e.g. an unmounted disk.
+    /// An end that cannot be checked (permissions) does not count.
+    pub fn missing_end(&self) -> Option<&Path> {
+        [self.from.as_path(), self.to.as_path()]
+            .into_iter()
+            .find(|end| matches!(end.try_exists(), Ok(false)))
+    }
+
     fn validate(&self) -> Result<()> {
         if self.delay < MIN_DELAY_MS {
             bail!(
@@ -128,6 +136,21 @@ mod tests {
     fn rejects_short_delay() {
         assert!(pair("/a", "/b", MIN_DELAY_MS - 1).resolve().is_err());
         assert!(pair("/a", "/b", MIN_DELAY_MS).resolve().is_ok());
+    }
+
+    #[test]
+    fn missing_end_names_the_end_that_is_not_there() -> Result<()> {
+        let dir = temp_dir("pair-missing-end")?;
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        let ends = || pair(&a, &b, MIN_DELAY_MS).resolve();
+
+        assert_eq!(ends()?.missing_end(), Some(a.as_path()));
+        fs::create_dir_all(&a)?;
+        assert_eq!(ends()?.missing_end(), Some(b.as_path()));
+        fs::create_dir_all(&b)?;
+        assert_eq!(ends()?.missing_end(), None);
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]

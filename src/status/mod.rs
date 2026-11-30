@@ -1,4 +1,7 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -9,7 +12,13 @@ use crate::{config::PairId, state, store::JsonFile};
 #[serde(tag = "result", rename_all = "lowercase")]
 pub enum Health {
     Synced,
-    Retrying { message: String },
+    Retrying {
+        message: String,
+    },
+    /// An end of the pair is not there, e.g. an unmounted disk. Not a failure.
+    Waiting {
+        path: PathBuf,
+    },
 }
 
 /// The last time rsync really copied something for a pair. Checks that find nothing to

@@ -1,24 +1,42 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::config::{Direction, ResolvedPair};
 
+/// Retries wait longer after each failure, up to this (or the pair's own delay, if longer).
+const MAX_BACKOFF: Duration = Duration::from_secs(300);
+
 struct Tracked {
     pair: ResolvedPair,
     deadline: Option<Instant>,
+    /// Retries in a row since the last change. Zero once the pair is touched again.
+    failures: u32,
 }
 
 impl Tracked {
     fn armed(pair: ResolvedPair, now: Instant) -> Self {
         let deadline = Some(now + pair.delay());
-        Self { pair, deadline }
+        Self {
+            pair,
+            deadline,
+            failures: 0,
+        }
     }
 
     fn arm(&mut self, now: Instant) {
+        self.failures = 0;
         self.deadline = Some(now + self.pair.delay());
+    }
+
+    // One delay, then double each time, so an unmounted disk is not polled forever.
+    fn back_off(&mut self, now: Instant) {
+        let delay = self.pair.delay();
+        let wait = delay.saturating_mul(2u32.saturating_pow(self.failures));
+        self.failures = self.failures.saturating_add(1);
+        self.deadline = Some(now + wait.min(delay.max(MAX_BACKOFF)));
     }
 
     fn roots(&self) -> Vec<&Path> {
@@ -54,6 +72,7 @@ impl Schedule {
                 Some(known) => Tracked {
                     pair,
                     deadline: known.deadline,
+                    failures: known.failures,
                 },
                 None => Tracked::armed(pair, now),
             })
@@ -76,7 +95,7 @@ impl Schedule {
 
     pub fn retry(&mut self, pair: &ResolvedPair, now: Instant) {
         for t in self.tracked.iter_mut().filter(|t| &t.pair == pair) {
-            t.arm(now);
+            t.back_off(now);
         }
     }
 
@@ -209,6 +228,44 @@ mod tests {
         s.take_due(t0 + ms(DELAY));
         s.retry(&pair, t0 + ms(DELAY));
         assert_eq!(s.next_deadline(), Some(t0 + ms(DELAY * 2)));
+    }
+
+    #[test]
+    fn each_retry_waits_twice_as_long_up_to_the_cap() {
+        let t0 = Instant::now();
+        let pair = rp("/a", "/b", Direction::Single);
+        let mut s = schedule(vec![pair.clone()], t0);
+        s.take_due(t0 + ms(DELAY));
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            s.retry(&pair, t0);
+            waits.push(s.next_deadline().expect("armed") - t0);
+        }
+        assert_eq!(waits[..3], [ms(DELAY), ms(DELAY * 2), ms(DELAY * 4)]);
+        assert_eq!(waits[11], MAX_BACKOFF);
+    }
+
+    #[test]
+    fn a_change_restarts_the_backoff() {
+        let t0 = Instant::now();
+        let pair = rp("/a", "/b", Direction::Single);
+        let mut s = schedule(vec![pair.clone()], t0);
+        s.retry(&pair, t0);
+        s.retry(&pair, t0);
+        s.touch(&paths("/a/x"), t0);
+        s.retry(&pair, t0);
+        assert_eq!(s.next_deadline(), Some(t0 + ms(DELAY)));
+    }
+
+    #[test]
+    fn the_cap_never_undercuts_the_pairs_own_delay() {
+        let t0 = Instant::now();
+        let mut slow = rp("/a", "/b", Direction::Single);
+        slow.delay = 600_000;
+        let mut s = schedule(vec![slow.clone()], t0);
+        s.retry(&slow, t0);
+        s.retry(&slow, t0);
+        assert_eq!(s.next_deadline(), Some(t0 + Duration::from_secs(600)));
     }
 
     #[test]

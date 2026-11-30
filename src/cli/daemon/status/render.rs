@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::{
     config::{Config, Direction, PairId},
     mirror::{Progress, Transfer},
@@ -30,6 +32,12 @@ pub(super) enum RowState {
     Retrying {
         at: u64,
         message: String,
+        last_copy: Option<LastCopy>,
+    },
+    /// An end of the pair is not there (unmounted disk). Not an error.
+    Waiting {
+        at: u64,
+        path: PathBuf,
         last_copy: Option<LastCopy>,
     },
 }
@@ -73,6 +81,11 @@ fn state_of(status: &Status, pair: &PairId) -> RowState {
         Health::Retrying { message } => RowState::Retrying {
             at: entry.at,
             message: message.clone(),
+            last_copy: entry.last_copy,
+        },
+        Health::Waiting { path } => RowState::Waiting {
+            at: entry.at,
+            path: path.clone(),
             last_copy: entry.last_copy,
         },
     }
@@ -197,13 +210,28 @@ fn describe(state: &RowState, now: u64) -> String {
             at,
             message,
             last_copy,
-        } => {
-            let last = last_copy
-                .map(|copy| format!(" (last copy {})", age(copy.finished_at)))
-                .unwrap_or_default();
-            format!("RETRYING, {}: {message}{last}", age(*at))
-        }
+        } => format!(
+            "RETRYING, {}: {message}{}",
+            age(*at),
+            last_copy_note(*last_copy, now)
+        ),
+        RowState::Waiting {
+            at,
+            path,
+            last_copy,
+        } => format!(
+            "WAITING, {}: {} not found{}",
+            age(*at),
+            path.display(),
+            last_copy_note(*last_copy, now)
+        ),
     }
+}
+
+fn last_copy_note(last_copy: Option<LastCopy>, now: u64) -> String {
+    last_copy
+        .map(|copy| format!(" (last copy {})", ago(now.saturating_sub(copy.finished_at))))
+        .unwrap_or_default()
 }
 
 fn ago(secs: u64) -> String {
@@ -280,6 +308,21 @@ mod tests {
         assert!(
             matches!(&rows[1].state, RowState::Retrying { at: 9, message, .. } if message == "boom")
         );
+    }
+
+    #[test]
+    fn a_missing_end_reads_as_waiting_not_retrying() {
+        let mut status = Status::default();
+        let health = Health::Waiting {
+            path: "/mnt/disk".into(),
+        };
+        status.record(id("/a", "/b"), health, 900, Some(copy(100, 5)));
+        let rows = rows(&config_of(&[("/a", "/b")]), &status);
+
+        let out = render(&service("active"), &Activity::Idle, &rows, 1000);
+
+        assert!(out.contains("WAITING, 1 min ago: /mnt/disk not found (last copy 15 min ago)"));
+        assert!(!out.contains("RETRYING"));
     }
 
     #[test]

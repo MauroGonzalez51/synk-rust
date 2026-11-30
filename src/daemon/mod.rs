@@ -194,18 +194,16 @@ impl Daemon {
     // True when the pair is settled. False means try again after another delay.
     fn sync_once(&mut self, pair: &ResolvedPair) -> bool {
         let label = pair.label();
-        let (health, rsync_took) = match self.gate(pair) {
-            Gate::StillRunning(pid) => (
-                Health::Retrying {
-                    message: format!("rsync from before the restart (pid {pid}) is still running"),
-                },
-                None,
-            ),
-            Gate::Go(resume) => self.attempt(pair, resume),
-        };
+        let was_waiting = self.is_waiting(&pair.id());
+        let (health, rsync_took) = self.check(pair);
         match &health {
             Health::Synced => eprintln!("synk: {label}: in sync"),
             Health::Retrying { message } => eprintln!("synk: {label}: {message}, retrying"),
+            // Said once: every retry of an unmounted disk would repeat it.
+            Health::Waiting { path } if !was_waiting => {
+                eprintln!("synk: {label}: {} not found, waiting", path.display());
+            }
+            Health::Waiting { .. } => {}
         }
         let settled = health == Health::Synced;
         let now = status::now_secs();
@@ -216,6 +214,29 @@ impl Daemon {
         });
         self.status.record(pair.id(), health, now, copy);
         settled
+    }
+
+    fn is_waiting(&self, pair: &PairId) -> bool {
+        self.status
+            .get(pair)
+            .is_some_and(|entry| matches!(entry.health, Health::Waiting { .. }))
+    }
+
+    // A missing end comes first: nothing runs, and an interrupted sync stays pending.
+    fn check(&mut self, pair: &ResolvedPair) -> (Health, Option<Duration>) {
+        if let Some(path) = pair.missing_end() {
+            let path = path.to_path_buf();
+            return (Health::Waiting { path }, None);
+        }
+        match self.gate(pair) {
+            Gate::StillRunning(pid) => (
+                Health::Retrying {
+                    message: format!("rsync from before the restart (pid {pid}) is still running"),
+                },
+                None,
+            ),
+            Gate::Go(resume) => self.attempt(pair, resume),
+        }
     }
 
     fn gate(&mut self, pair: &ResolvedPair) -> Gate {

@@ -63,9 +63,11 @@ fn a_failed_attempt_is_not_a_copy() -> Result<()> {
 
 #[test]
 fn status_records_why_a_sync_is_retrying() -> Result<()> {
-    let dir = temp_dir("daemon-status-fail")?;
+    let (dir, from, to) = sides("daemon-status-fail")?;
+    fs::write(from.join("only-from.txt"), "x")?;
+    fs::write(to.join("only-to.txt"), "y")?;
     let mut daemon = daemon_in(&dir)?;
-    let key = arm(&mut daemon, &dir.join("unmounted"), &dir.join("to"), 100);
+    let key = arm_as(&mut daemon, &from, &to, 100, Direction::Both);
 
     thread::sleep(Duration::from_millis(150));
     daemon.run_due();
@@ -79,6 +81,56 @@ fn status_records_why_a_sync_is_retrying() -> Result<()> {
         panic!("expected a retrying entry");
     };
     assert!(!message.is_empty());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_missing_end_is_waiting_and_touches_nothing() -> Result<()> {
+    let (dir, from, _) = sides("daemon-status-waiting")?;
+    fs::write(from.join("a.txt"), "a")?;
+    let unmounted = dir.join("unmounted");
+    let mut daemon = daemon_in(&dir)?;
+    let key = arm(&mut daemon, &from, &unmounted, 100);
+
+    thread::sleep(Duration::from_millis(150));
+    daemon.run_due();
+
+    let entry = daemon.status.get(&key).expect("recorded");
+    assert_eq!(
+        entry.health,
+        Health::Waiting {
+            path: unmounted.clone()
+        }
+    );
+    assert!(!unmounted.exists(), "rsync never ran");
+    assert!(daemon.schedule.next_deadline().is_some());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn the_pair_syncs_once_the_missing_end_is_back() -> Result<()> {
+    let (dir, from, _) = sides("daemon-status-back")?;
+    fs::write(from.join("a.txt"), "a")?;
+    let disk = dir.join("disk");
+    let mut daemon = daemon_in(&dir)?;
+    let key = arm(&mut daemon, &from, &disk, 100);
+    thread::sleep(Duration::from_millis(150));
+    daemon.run_due();
+
+    fs::create_dir_all(&disk)?;
+    drive(
+        &mut daemon,
+        |d| {
+            d.status
+                .get(&key)
+                .is_some_and(|e| e.health == Health::Synced)
+        },
+        Duration::from_secs(5),
+    )?;
+
+    assert_eq!(fs::read_to_string(disk.join("a.txt"))?, "a");
     fs::remove_dir_all(dir)?;
     Ok(())
 }
